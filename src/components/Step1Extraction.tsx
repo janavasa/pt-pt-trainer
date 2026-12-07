@@ -9,6 +9,7 @@ import {
   FileText,
   Flag,
   ImagePlus,
+  KeyRound,
   Loader2,
   MessageCircle,
   Plus,
@@ -325,6 +326,24 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
 
   return (
     <section aria-labelledby="step1-heading">
+      {!settings.apiKey.trim() && (
+        <div className="api-key-callout" role="note">
+          <KeyRound size={18} className="api-key-callout-icon" aria-hidden="true" />
+          <div>
+            <strong>Before you start:</strong> To use this app, you need your own free Google
+            Gemini API key. Getting a key is free and takes about 2 minutes —{' '}
+            <a
+              href="https://docs.google.com/document/d/e/2PACX-1vS9A1e04u4mj6GwWx4abogCZfKeQOolylALr7LkaAk393X93DWZJ3rqgzNRRdGbNWbxyDj_Wf8HgYMI/pub"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="api-key-callout-link"
+            >
+              view step-by-step instructions here →
+            </a>
+          </div>
+        </div>
+      )}
+
       <div className="page-header">
         <div>
           <h2 id="step1-heading" className="page-title">

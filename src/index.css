@@ -805,6 +805,39 @@ select {
   color: var(--success);
 }
 
+.api-key-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 18px;
+  margin-bottom: 20px;
+  background: var(--accent-primary-soft);
+  border: 1px solid var(--accent-primary-border);
+  border-left: 4px solid var(--accent-primary);
+  border-radius: var(--radius-md);
+  color: var(--ink-primary);
+  font-size: 14px;
+  line-height: 1.55;
+  box-shadow: var(--shadow-xs);
+}
+
+.api-key-callout-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--accent-primary);
+}
+
+.api-key-callout-link {
+  color: var(--accent-primary);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.api-key-callout-link:hover {
+  color: var(--accent-primary-hover);
+}
+
 /* Step 1: Multimodal Grid & Dropzone */
 .input-grid {
   display: grid;
