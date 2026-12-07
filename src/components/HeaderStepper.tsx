@@ -84,7 +84,7 @@ export const HeaderStepper: React.FC<HeaderStepperProps> = ({
               <span className="pt-badge">PT-PT</span>
             </h1>
             <p className="brand-subtitle">
-              European Portuguese chunk extraction, active journaling &amp; Lisbon shadowing
+              European Portuguese chunk extraction, active journaling &amp; shadowing
             </p>
           </div>
         </div>

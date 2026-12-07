@@ -1,13 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  CheckCheck,
   CheckCircle2,
   ChevronUp,
-  Clock,
   Loader2,
   MessageCircle,
   RefreshCw,
@@ -61,6 +59,19 @@ interface Step3ReviewProps {
   onOpenSettings: () => void;
 }
 
+type BatchReviewResultItem = {
+  id: string;
+  status: 'ok' | 'needs_clarification';
+  clarificationQuestionEn?: string;
+  resolutionNoteEn?: string;
+};
+
+// Deduplicates automatic batch review calls across React.StrictMode double-mounts
+let inFlightAutoBatch: {
+  key: string;
+  promise: Promise<BatchReviewResultItem[]>;
+} | null = null;
+
 export const Step3Review: React.FC<Step3ReviewProps> = ({
   settings,
   cefrLevel,
@@ -80,11 +91,62 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
   onGenerateShadowing,
   onOpenSettings,
 }) => {
-  const [isCheckingBatch, setIsCheckingBatch] = useState(false);
-  const [batchActionLabel, setBatchActionLabel] = useState('');
+  const safeDraftsByChunk = draftsByChunk || {};
+  const safeSnapshot = reviewedDraftsSnapshot || {};
+  const safeReviewedSentences = Array.isArray(reviewedSentences) ? reviewedSentences : [];
+  const safeReviewChats = reviewChatsBySentenceId || {};
+  const safeSelectedFavorites = selectedSentenceByChunk || {};
+
+  const currentDraftSnapshot = useMemo(() => {
+    const snap: Record<string, string> = {};
+    selectedChunks.forEach((chunk) => {
+      snap[chunk.id] = (safeDraftsByChunk[chunk.id] || '').trim();
+    });
+    return snap;
+  }, [selectedChunks, safeDraftsByChunk]);
+
+  const parsedSentencesFromDrafts = useMemo(() => {
+    const list: ReviewedSentence[] = [];
+    let flatIdx = 0;
+    selectedChunks.forEach((chunk, cIdx) => {
+      const raw = safeDraftsByChunk[chunk.id] || '';
+      const parsed = parseLearnerSentences(raw);
+      parsed.forEach((sentence, sIdx) => {
+        list.push({
+          id: `c${cIdx + 1}_s${sIdx + 1}`,
+          chunkId: chunk.id,
+          index: flatIdx++,
+          originalText: sentence,
+          currentText: sentence,
+          status: 'pending',
+          history: [],
+        });
+      });
+    });
+    return list;
+  }, [selectedChunks, safeDraftsByChunk]);
+
+  const draftsChanged = selectedChunks.some(
+    (c) => currentDraftSnapshot[c.id] !== (safeSnapshot[c.id] || '').trim()
+  );
+  const hasPendingSentences = safeReviewedSentences.some((s) => s.status === 'pending');
+
+  const needsAutoReview =
+    selectedChunks.length > 0 &&
+    parsedSentencesFromDrafts.length > 0 &&
+    (draftsChanged || safeReviewedSentences.length === 0 || hasPendingSentences);
+
+  const [isCheckingBatch, setIsCheckingBatch] = useState<boolean>(() =>
+    Boolean(needsAutoReview && settings.apiKey.trim())
+  );
+  const [batchActionLabel, setBatchActionLabel] = useState<string>(() =>
+    needsAutoReview && settings.apiKey.trim()
+      ? `Checking all ${parsedSentencesFromDrafts.length} sentences in 1 batch request...`
+      : ''
+  );
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
-    reviewedSentences.forEach((s) => {
+    safeReviewedSentences.forEach((s) => {
       if (s.status === 'needs_clarification') {
         initial[s.id] = s.currentText;
       }
@@ -98,6 +160,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
   const [speakingSentenceId, setSpeakingSentenceId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const chatScrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const lastAutoAttemptKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -105,42 +168,144 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
     };
   }, []);
 
-  const draftsChanged = selectedChunks.some(
-    (c) => (draftsByChunk[c.id] || '').trim() !== (reviewedDraftsSnapshot[c.id] || '').trim()
-  );
+  const displayedSentences =
+    draftsChanged || safeReviewedSentences.length === 0
+      ? parsedSentencesFromDrafts
+      : safeReviewedSentences;
 
-  // Populate pending sentence cards cleanly from Step 2 drafts (0 automatic API calls)
-  useEffect(() => {
-    if (selectedChunks.length === 0) return;
-    if (reviewedSentences.length > 0 && !draftsChanged) return;
+  const autoReviewKey = useMemo(() => {
+    const draftsPart = selectedChunks
+      .map((c) => `${c.id}:${currentDraftSnapshot[c.id]}`)
+      .join('||');
+    return `${draftsPart}::${cefrLevel}::${settings.apiKey.trim()}`;
+  }, [selectedChunks, currentDraftSnapshot, cefrLevel, settings.apiKey]);
 
-    const draftSnapshot: Record<string, string> = {};
-    const pendingSentences: ReviewedSentence[] = [];
-    let flatIdx = 0;
+  const applyBatchResults = (
+    baseSentences: ReviewedSentence[],
+    results: BatchReviewResultItem[],
+    snapshotToSave: Record<string, string>
+  ) => {
+    const nextSentences: ReviewedSentence[] = baseSentences.map((s) => {
+      const res = results.find((r) => r.id === s.id);
+      const flagged = res?.status === 'needs_clarification';
+      const hint =
+        res?.clarificationQuestionEn ||
+        'Check this sentence for European Portuguese (PT-PT) grammar or diacritics.';
 
-    selectedChunks.forEach((chunk, cIdx) => {
-      const raw = draftsByChunk[chunk.id] || '';
-      draftSnapshot[chunk.id] = raw.trim();
-      const parsed = parseLearnerSentences(raw);
-      parsed.forEach((sentence, sIdx) => {
-        pendingSentences.push({
-          id: `c${cIdx + 1}_s${sIdx + 1}`,
-          chunkId: chunk.id,
-          index: flatIdx++,
-          originalText: sentence,
-          currentText: sentence,
-          status: 'pending',
-          history: [],
-        });
-      });
+      return {
+        ...s,
+        originalText: s.currentText,
+        status: flagged ? 'needs_clarification' : 'ok',
+        clarificationQuestionEn: flagged ? hint : undefined,
+        resolutionNoteEn: !flagged
+          ? res?.resolutionNoteEn || 'Natural PT-PT phrasing — ready to go.'
+          : undefined,
+        history: flagged ? [{ role: 'ai', text: hint }] : [],
+      };
     });
 
-    if (pendingSentences.length > 0) {
-      setReplyDrafts({});
-      onReviewCompleted(pendingSentences, draftSnapshot);
+    const prefilledDrafts: Record<string, string> = {};
+    nextSentences.forEach((s) => {
+      if (s.status === 'needs_clarification') {
+        prefilledDrafts[s.id] = s.currentText;
+      }
+    });
+    setReplyDrafts(prefilledDrafts);
+    onReviewCompleted(nextSentences, snapshotToSave);
+  };
+
+  // Automatically submit all 9 sentences in 1 single batch API request immediately on entering Step 3
+  useEffect(() => {
+    if (!needsAutoReview) return;
+
+    const baseSentences =
+      draftsChanged || safeReviewedSentences.length === 0
+        ? parsedSentencesFromDrafts
+        : safeReviewedSentences;
+
+    if (baseSentences.length === 0) return;
+
+    if (!settings.apiKey.trim()) {
+      if (lastAutoAttemptKeyRef.current === autoReviewKey) return;
+      lastAutoAttemptKeyRef.current = autoReviewKey;
+      setIsCheckingBatch(false);
+      setBatchActionLabel('');
+      setError('Please configure your Gemini API Key in API Settings to review your sentences.');
+      if (draftsChanged || safeReviewedSentences.length === 0) {
+        onReviewCompleted(baseSentences, currentDraftSnapshot);
+      }
+      onOpenSettings();
+      return;
     }
+
+    const isJoiningInFlight = inFlightAutoBatch?.key === autoReviewKey;
+    if (!isJoiningInFlight && lastAutoAttemptKeyRef.current === autoReviewKey) {
+      return;
+    }
+
+    lastAutoAttemptKeyRef.current = autoReviewKey;
+    let cancelled = false;
+
+    setError(null);
+    setBatchActionLabel(`Checking all ${baseSentences.length} sentences in 1 batch request...`);
+    setIsCheckingBatch(true);
+
+    let batchPromise: Promise<BatchReviewResultItem[]>;
+    if (inFlightAutoBatch && inFlightAutoBatch.key === autoReviewKey) {
+      batchPromise = inFlightAutoBatch.promise;
+    } else {
+      const inputs: SentenceForReviewInput[] = baseSentences.map((s) => {
+        const chunk = selectedChunks.find((c) => c.id === s.chunkId);
+        return {
+          id: s.id,
+          chunkId: s.chunkId,
+          chunkText: chunk?.chunk || '',
+          sentence: s.currentText.trim(),
+        };
+      });
+
+      const createdPromise = reviewLearnerSentences(
+        settings,
+        inputs,
+        cefrLevel,
+        customRules,
+        grammarSources
+      ).finally(() => {
+        if (inFlightAutoBatch?.key === autoReviewKey) {
+          inFlightAutoBatch = null;
+        }
+      });
+
+      inFlightAutoBatch = {
+        key: autoReviewKey,
+        promise: createdPromise,
+      };
+      batchPromise = createdPromise;
+    }
+
+    batchPromise
+      .then((results) => {
+        if (cancelled) return;
+        applyBatchResults(baseSentences, results, currentDraftSnapshot);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Failed to review sentences.');
+        if (draftsChanged || safeReviewedSentences.length === 0) {
+          onReviewCompleted(baseSentences, currentDraftSnapshot);
+        }
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setIsCheckingBatch(false);
+        setBatchActionLabel('');
+      });
+
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftsChanged, selectedChunks.map((c) => c.id).join(',')]);
+  }, [needsAutoReview, autoReviewKey]);
 
   const handleListenInstant = (sentenceId: string, text: string) => {
     if (speakingSentenceId === sentenceId) {
@@ -160,7 +325,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
   };
 
   /**
-   * Single batch API call (1 RPD) checking ALL 9 sentences together.
+   * Manual retry / re-run of the single batch API check across all sentences.
    */
   const handleCheckAllSentences = async () => {
     if (!settings.apiKey.trim()) {
@@ -168,9 +333,12 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
       onOpenSettings();
       return;
     }
-    if (reviewedSentences.length === 0) return;
 
-    const inputs: SentenceForReviewInput[] = reviewedSentences.map((s) => {
+    const baseSentences =
+      displayedSentences.length > 0 ? displayedSentences : parsedSentencesFromDrafts;
+    if (baseSentences.length === 0) return;
+
+    const inputs: SentenceForReviewInput[] = baseSentences.map((s) => {
       const chunk = selectedChunks.find((c) => c.id === s.chunkId);
       return {
         id: s.id,
@@ -192,35 +360,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
         customRules,
         grammarSources
       );
-
-      const nextSentences: ReviewedSentence[] = reviewedSentences.map((s) => {
-        const res = results.find((r) => r.id === s.id);
-        const flagged = res?.status === 'needs_clarification';
-        const hint =
-          res?.clarificationQuestionEn ||
-          'Check this sentence for European Portuguese (PT-PT) grammar or diacritics.';
-
-        return {
-          ...s,
-          originalText: s.currentText,
-          status: flagged ? 'needs_clarification' : 'ok',
-          clarificationQuestionEn: flagged ? hint : undefined,
-          resolutionNoteEn: !flagged
-            ? res?.resolutionNoteEn || 'Natural PT-PT phrasing — ready to go.'
-            : undefined,
-          history: flagged ? [{ role: 'ai', text: hint }] : [],
-        };
-      });
-
-      // Pre-fill revision textareas with the flagged sentence text so editing diacritics/words is effortless
-      const prefilledDrafts: Record<string, string> = {};
-      nextSentences.forEach((s) => {
-        if (s.status === 'needs_clarification') {
-          prefilledDrafts[s.id] = s.currentText;
-        }
-      });
-      setReplyDrafts(prefilledDrafts);
-      onReviewCompleted(nextSentences, reviewedDraftsSnapshot);
+      applyBatchResults(baseSentences, results, currentDraftSnapshot);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to review sentences.');
     } finally {
@@ -239,7 +379,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
       return;
     }
 
-    const flaggedSentences = reviewedSentences.filter(
+    const flaggedSentences = displayedSentences.filter(
       (s) => s.status === 'needs_clarification'
     );
     if (flaggedSentences.length === 0) return;
@@ -247,9 +387,10 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
     const batchInputs: FlaggedSentenceBatchInput[] = flaggedSentences.map((s) => {
       const chunk = selectedChunks.find((c) => c.id === s.chunkId);
       const draft = (replyDrafts[s.id] ?? s.currentText).trim() || s.currentText;
-      const priorUserAttempts = s.history.filter((m) => m.role === 'user').length;
+      const history = Array.isArray(s.history) ? s.history : [];
+      const priorUserAttempts = history.filter((m) => m.role === 'user').length;
       const lastAiHint =
-        [...s.history].reverse().find((m) => m.role === 'ai')?.text ||
+        [...history].reverse().find((m) => m.role === 'ai')?.text ||
         s.clarificationQuestionEn ||
         '';
       return {
@@ -279,14 +420,15 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
         grammarSources
       );
 
-      const nextSentences: ReviewedSentence[] = reviewedSentences.map((s) => {
+      const nextSentences: ReviewedSentence[] = displayedSentences.map((s) => {
         if (s.status !== 'needs_clarification') return s;
         const input = batchInputs.find((i) => i.id === s.id);
         const res = results.find((r) => r.id === s.id);
         if (!res || !input) return s;
 
+        const history = Array.isArray(s.history) ? s.history : [];
         const nextHistory = [
-          ...s.history,
+          ...history,
           { role: 'user' as const, text: input.learnerRevisionOrReply },
           { role: 'ai' as const, text: res.feedbackEn },
         ];
@@ -313,7 +455,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
         return next;
       });
 
-      onReviewCompleted(nextSentences, reviewedDraftsSnapshot);
+      onReviewCompleted(nextSentences, currentDraftSnapshot);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to re-check flagged sentences.');
     } finally {
@@ -362,7 +504,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
       return;
     }
 
-    const existingHistory = reviewChatsBySentenceId[sentence.id] || [];
+    const existingHistory = safeReviewChats[sentence.id] || [];
     const withUserMsg: ChunkChatMessage[] = [
       ...existingHistory,
       { role: 'user', text: question },
@@ -399,20 +541,20 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
     }
   };
 
-  const pendingCount = reviewedSentences.filter((s) => s.status === 'pending').length;
-  const flaggedCount = reviewedSentences.filter(
+  const pendingCount = displayedSentences.filter((s) => s.status === 'pending').length;
+  const flaggedCount = displayedSentences.filter(
     (s) => s.status === 'needs_clarification'
   ).length;
   const allResolved =
-    reviewedSentences.length > 0 && pendingCount === 0 && flaggedCount === 0;
+    displayedSentences.length > 0 && pendingCount === 0 && flaggedCount === 0;
 
   const allFavoritesSelected =
     allResolved &&
     selectedChunks.every((chunk) => {
-      const chosenId = selectedSentenceByChunk[chunk.id];
+      const chosenId = safeSelectedFavorites[chunk.id];
       return Boolean(
         chosenId &&
-          reviewedSentences.some((s) => s.chunkId === chunk.id && s.id === chosenId)
+          displayedSentences.some((s) => s.chunkId === chunk.id && s.id === chosenId)
       );
     });
 
@@ -424,7 +566,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
             Step 3: Selective Review &amp; Final 3 Selection
           </h2>
           <p className="page-description">
-            All {reviewedSentences.length || 9} sentences are checked together in{' '}
+            All {displayedSentences.length || 9} sentences are checked automatically in{' '}
             <strong>1 single batch API request</strong>. Only meaning-blocking errors, PT-PT norm
             violations, and missing Portuguese diacritics (<code>~</code>, <code>´</code>,{' '}
             <code>^</code>, <code>ç</code>) are flagged with Socratic hints. Intentional advanced
@@ -432,15 +574,15 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
           </p>
         </div>
 
-        {!isCheckingBatch && reviewedSentences.length > 0 && pendingCount === 0 && (
+        {!isCheckingBatch && displayedSentences.length > 0 && (
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={handleCheckAllSentences}
-            title="Re-run a single batch check on all sentences"
+            title="Run a single batch check on all sentences"
           >
             <RefreshCw size={14} />
-            Check All Again (1 Call)
+            {pendingCount > 0 ? 'Retry Batch Review' : 'Check All Again (1 Call)'}
           </button>
         )}
       </div>
@@ -465,33 +607,15 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
         </div>
       ) : (
         <>
-          {reviewedSentences.length > 0 && (
-            <div
-              className={`alert ${
-                allResolved
-                  ? 'alert-success'
-                  : pendingCount > 0
-                  ? 'alert-info'
-                  : 'alert-warning'
-              }`}
-            >
+          {displayedSentences.length > 0 && pendingCount === 0 && (
+            <div className={`alert ${allResolved ? 'alert-success' : 'alert-warning'}`}>
               {allResolved ? (
                 <>
                   <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 2 }} />
                   <div>
-                    <strong>All {reviewedSentences.length} sentences validated!</strong> Now choose{' '}
-                    <strong>1 favorite personal sentence per chunk (3 total)</strong> below for
-                    your Shadowing Guide and Audio Drill.
-                  </div>
-                </>
-              ) : pendingCount > 0 ? (
-                <>
-                  <Clock size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-                  <div>
-                    <strong>{pendingCount} sentences ready for batch review.</strong> Inspect or
-                    tweak any sentence below, then click{' '}
-                    <strong>&ldquo;Check All Sentences&rdquo;</strong> at the bottom to validate
-                    all of them in <strong>1 single API call</strong>.
+                    <strong>All {displayedSentences.length} sentences validated!</strong> Now
+                    choose <strong>1 favorite personal sentence per chunk (3 total)</strong> below
+                    for your Shadowing Guide and Audio Drill.
                   </div>
                 </>
               ) : (
@@ -512,8 +636,8 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
           )}
 
           {selectedChunks.map((chunk, cIdx) => {
-            const chunkSentences = reviewedSentences.filter((s) => s.chunkId === chunk.id);
-            const selectedId = selectedSentenceByChunk[chunk.id];
+            const chunkSentences = displayedSentences.filter((s) => s.chunkId === chunk.id);
+            const selectedId = safeSelectedFavorites[chunk.id];
 
             return (
               <div key={chunk.id} className="card">
@@ -534,25 +658,27 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                     </h3>
                   </div>
                   <span style={{ fontSize: 13, color: 'var(--ink-muted)' }}>
-                    {allResolved
-                      ? selectedId
-                        ? '1 favorite selected for shadowing'
-                        : 'Select 1 favorite sentence'
+                    {selectedId
+                      ? '1 favorite selected for shadowing'
+                      : allResolved
+                      ? 'Select 1 favorite sentence'
                       : pendingCount > 0
-                      ? 'Ready for batch check'
-                      : 'Resolve flags to unlock selection'}
+                      ? 'Awaiting batch review'
+                      : 'Resolve flags to finish selection'}
                   </span>
                 </div>
 
                 {chunkSentences.map((sentence) => {
                   const isPending = sentence.status === 'pending';
                   const isFlagged = sentence.status === 'needs_clarification';
-                  const isChosen = allResolved && selectedId === sentence.id;
+                  const isSelectable = !isPending && !isFlagged;
+                  const isChosen = isSelectable && selectedId === sentence.id;
                   const isChatOpen = Boolean(openChatBySentence[sentence.id]);
-                  const chatMessages = reviewChatsBySentenceId[sentence.id] || [];
+                  const chatMessages = safeReviewChats[sentence.id] || [];
                   const isSendingChat = Boolean(sendingChatBySentence[sentence.id]);
                   const chatError = chatErrorBySentence[sentence.id];
                   const isSpeaking = speakingSentenceId === sentence.id;
+                  const history = Array.isArray(sentence.history) ? sentence.history : [];
 
                   return (
                     <div
@@ -560,6 +686,13 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                       className={`review-sentence-item ${isFlagged ? 'flagged' : ''} ${
                         isChosen ? 'selected-radio' : ''
                       }`}
+                      style={{ cursor: isSelectable ? 'pointer' : 'default' }}
+                      onClick={(e) => {
+                        if (!isSelectable) return;
+                        const target = e.target as HTMLElement;
+                        if (target.closest('button, input, textarea, a')) return;
+                        onSelectFavoriteSentence(chunk.id, sentence.id);
+                      }}
                     >
                       <div className="review-row">
                         <div className="radio-wrap">
@@ -569,7 +702,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                             name={`favorite-${chunk.id}`}
                             id={`radio-${sentence.id}`}
                             checked={isChosen}
-                            disabled={!allResolved}
+                            disabled={!isSelectable}
                             onChange={() => onSelectFavoriteSentence(chunk.id, sentence.id)}
                           />
                         </div>
@@ -584,29 +717,13 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                               flexWrap: 'wrap',
                             }}
                           >
-                            {isPending ? (
-                              <input
-                                type="text"
-                                className="input pending-sentence-input"
-                                value={sentence.currentText}
-                                onChange={(e) =>
-                                  onUpdateSentence({
-                                    ...sentence,
-                                    originalText: e.target.value,
-                                    currentText: e.target.value,
-                                  })
-                                }
-                                aria-label={`Edit sentence ${sentence.id}`}
-                              />
-                            ) : (
-                              <label
-                                htmlFor={`radio-${sentence.id}`}
-                                className="review-sentence-text"
-                                style={{ cursor: allResolved ? 'pointer' : 'default', flex: 1 }}
-                              >
-                                {sentence.currentText}
-                              </label>
-                            )}
+                            <label
+                              htmlFor={`radio-${sentence.id}`}
+                              className="review-sentence-text"
+                              style={{ cursor: isSelectable ? 'pointer' : 'default', flex: 1 }}
+                            >
+                              {sentence.currentText}
+                            </label>
 
                             <div
                               style={{
@@ -629,7 +746,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                               </button>
 
                               {isPending ? (
-                                <span className="badge badge-neutral">Ready to check</span>
+                                <span className="badge badge-neutral">Not checked yet</span>
                               ) : isFlagged ? (
                                 <span className="badge badge-warning">
                                   <AlertTriangle size={12} />
@@ -664,7 +781,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                           {isFlagged && (
                             <div className="clarification-box">
                               <div className="clarification-history">
-                                {sentence.history.map((msg, mIdx) => (
+                                {history.map((msg, mIdx) => (
                                   <div key={mIdx} className={`clarification-msg ${msg.role}`}>
                                     <strong>
                                       {msg.role === 'ai' ? 'Tutor Hint: ' : 'Your Revision: '}
@@ -844,11 +961,11 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
             <button
               type="button"
               className="btn btn-primary btn-lg"
-              disabled={isCheckingBatch || reviewedSentences.length === 0}
+              disabled={isCheckingBatch || displayedSentences.length === 0}
               onClick={handleCheckAllSentences}
             >
-              <CheckCheck size={17} />
-              Check All Sentences
+              <RefreshCw size={16} />
+              Retry Batch Review
             </button>
           ) : flaggedCount > 0 ? (
             <button
@@ -862,7 +979,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
             </button>
           ) : (
             <>
-              {!allFavoritesSelected && (
+              {!allFavoritesSelected && !isCheckingBatch && (
                 <span style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
                   Pick 1 favorite sentence per chunk (3 total) to proceed.
                 </span>
@@ -870,7 +987,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
               <button
                 type="button"
                 className="btn btn-primary btn-lg"
-                disabled={!allFavoritesSelected}
+                disabled={!allFavoritesSelected || isCheckingBatch}
                 onClick={onGenerateShadowing}
               >
                 Generate Shadowing Guide

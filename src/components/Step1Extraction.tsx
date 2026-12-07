@@ -32,7 +32,6 @@ import {
   extractChunks,
   extractTextFromImage,
 } from '../services/gemini';
-import { SAMPLE_PT_PT_TEXT } from '../data/sampleText';
 import { stripMarkdownFormatting } from '../utils/sentences';
 import { speakPtPtInstant, stopPtPtWebSpeech } from '../utils/webSpeech';
 
@@ -333,7 +332,7 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
           </h2>
           <p className="page-description">
             Choose your target CEFR level for AI examples and prompts, then paste European
-            Portuguese (PT-PT) text or upload a photo of textbook pages or handwritten notes.
+            Portuguese (PT-PT) text or upload a photo of pages or handwritten notes.
           </p>
         </div>
 
@@ -368,30 +367,9 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
       <div className="card">
         <div className="input-grid">
           <div>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginBottom: 6,
-                gap: 8,
-              }}
-            >
-              <label htmlFor="pt-source-text" className="field-label" style={{ margin: 0 }}>
-                European Portuguese (PT-PT) Source Text
-              </label>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  setError(null);
-                  onChangeSourceText(SAMPLE_PT_PT_TEXT);
-                }}
-              >
-                <FileText size={14} />
-                Load Sample PT-PT Text
-              </button>
-            </div>
+            <label htmlFor="pt-source-text" className="field-label">
+              European Portuguese (PT-PT) Source Text
+            </label>
             <textarea
               id="pt-source-text"
               className="textarea"

@@ -279,13 +279,13 @@ export const App: React.FC = () => {
     setSession((prev) => {
       // Preserve previously selected favorites and Q&A chats for sentences that still exist
       const validFavorites: Record<string, string> = {};
-      for (const [cId, sId] of Object.entries(prev.selectedSentenceByChunk)) {
+      for (const [cId, sId] of Object.entries(prev.selectedSentenceByChunk || {})) {
         if (sentences.some((s) => s.chunkId === cId && s.id === sId)) {
           validFavorites[cId] = sId;
         }
       }
       const validChats: Record<string, ChunkChatMessage[]> = {};
-      for (const [sId, msgs] of Object.entries(prev.reviewChatsBySentenceId)) {
+      for (const [sId, msgs] of Object.entries(prev.reviewChatsBySentenceId || {})) {
         if (sentences.some((s) => s.id === sId)) {
           validChats[sId] = msgs;
         }
@@ -307,7 +307,7 @@ export const App: React.FC = () => {
     setSession((prev) => ({
       ...prev,
       reviewChatsBySentenceId: {
-        ...prev.reviewChatsBySentenceId,
+        ...(prev.reviewChatsBySentenceId || {}),
         [sentenceId]: messages,
       },
     }));
@@ -316,7 +316,7 @@ export const App: React.FC = () => {
   const handleUpdateReviewedSentence = (updated: ReviewedSentence) => {
     setSession((prev) => ({
       ...prev,
-      reviewedSentences: prev.reviewedSentences.map((s) =>
+      reviewedSentences: (prev.reviewedSentences || []).map((s) =>
         s.id === updated.id ? updated : s
       ),
     }));
@@ -326,7 +326,7 @@ export const App: React.FC = () => {
     setSession((prev) => ({
       ...prev,
       selectedSentenceByChunk: {
-        ...prev.selectedSentenceByChunk,
+        ...(prev.selectedSentenceByChunk || {}),
         [chunkId]: sentenceId,
       },
     }));

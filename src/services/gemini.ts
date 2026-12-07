@@ -133,7 +133,32 @@ interface GeminiResponse {
     code?: number;
     message?: string;
     status?: string;
+    details?: unknown;
   };
+}
+
+class GeminiApiError extends Error {
+  status: number;
+  isTransient: boolean;
+  isDailyQuota: boolean;
+
+  constructor(
+    message: string,
+    opts: { status?: number; isTransient?: boolean; isDailyQuota?: boolean } = {}
+  ) {
+    super(message);
+    this.name = 'GeminiApiError';
+    this.status = opts.status ?? 0;
+    this.isTransient = Boolean(opts.isTransient);
+    this.isDailyQuota = Boolean(opts.isDailyQuota);
+  }
+}
+
+const RETRY_DELAYS_MS = [6500, 8000];
+const REQUEST_TIMEOUT_MS = 65_000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function assertApiKey(settings: AppSettings): string {
@@ -154,27 +179,114 @@ async function callGemini(
   const apiKey = assertApiKey(settings);
   const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-  const data = (await response.json().catch(() => ({}))) as GeminiResponse;
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      clearTimeout(timeoutId);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (attempt < RETRY_DELAYS_MS.length) {
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      throw new GeminiApiError(
+        isAbort
+          ? 'Google AI servers are temporarily busy or minute rate limit was reached. Please wait 30–60 seconds and try again.'
+          : 'Network connection to Google AI failed. Please check your internet connection and try again.',
+        { isTransient: true }
+      );
+    }
+    clearTimeout(timeoutId);
 
-  if (!response.ok || data.error) {
-    const msg =
-      data.error?.message ||
-      `Gemini API request failed (HTTP ${response.status} ${response.statusText}).`;
-    throw new Error(msg);
+    const data = (await response.json().catch(() => ({}))) as GeminiResponse;
+
+    if (!response.ok || data.error) {
+      const status = response.status || data.error?.code || 0;
+      const errorStatus = (data.error?.status || '').toUpperCase();
+      const rawMessage = data.error?.message || '';
+      const detailsText = data.error?.details ? JSON.stringify(data.error.details) : '';
+      const combinedLower = `${rawMessage} ${detailsText}`.toLowerCase();
+
+      const isServerBusy =
+        status === 503 ||
+        status === 502 ||
+        status === 504 ||
+        errorStatus === 'UNAVAILABLE' ||
+        combinedLower.includes('overloaded') ||
+        combinedLower.includes('temporarily unavailable') ||
+        combinedLower.includes('service unavailable');
+
+      const isRateOrQuota =
+        status === 429 ||
+        errorStatus === 'RESOURCE_EXHAUSTED' ||
+        combinedLower.includes('rate limit') ||
+        combinedLower.includes('quota') ||
+        combinedLower.includes('too many requests') ||
+        combinedLower.includes('resource has been exhausted');
+
+      const hasMinuteIndicator = /\bper[\s_-]*minute\b|perminute|\brpm\b|\btpm\b/i.test(
+        combinedLower
+      );
+      const hasDailyIndicator =
+        /\bper[\s_-]*day\b|perday|\bdaily\b|\brpd\b|requests[\s_-]*per[\s_-]*day/i.test(
+          combinedLower
+        );
+
+      const isDailyQuota =
+        isRateOrQuota &&
+        !hasMinuteIndicator &&
+        (hasDailyIndicator ||
+          (/\bquota exceeded\b/i.test(combinedLower) &&
+            !/retry in \d/i.test(combinedLower) &&
+            !combinedLower.includes('rate-limits')));
+
+      // Automatically retry short-term 429 (RPM / burst) and 503 (temporary Google server load)
+      if ((isServerBusy || (isRateOrQuota && !isDailyQuota)) && attempt < RETRY_DELAYS_MS.length) {
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+
+      if (isDailyQuota) {
+        throw new GeminiApiError(
+          'Daily Gemini API quota (requests per day) has been exceeded for this API key or model. Please try again tomorrow, or switch your API key / model in API Settings.',
+          { status, isDailyQuota: true }
+        );
+      }
+
+      if (isServerBusy || isRateOrQuota) {
+        throw new GeminiApiError(
+          'Google AI servers are temporarily busy or minute rate limit was reached. Please wait 30–60 seconds and try again.',
+          { status, isTransient: true }
+        );
+      }
+
+      const msg =
+        rawMessage ||
+        `Gemini API request failed (HTTP ${response.status} ${response.statusText}).`;
+      throw new GeminiApiError(msg, { status });
+    }
+
+    return data;
   }
 
-  return data;
+  throw new GeminiApiError(
+    'Google AI servers are temporarily busy or minute rate limit was reached. Please wait 30–60 seconds and try again.',
+    { isTransient: true }
+  );
 }
 
 /**
  * Calls Gemini with Google Search grounding enabled, automatically falling back
- * to a standard call if the API/model rejects search grounding tools.
+ * to a standard call ONLY if the API/model rejects search grounding tools.
  */
 async function callGeminiWithSearchFallback(
   settings: AppSettings,
@@ -187,54 +299,24 @@ async function callGeminiWithSearchFallback(
       tools: [{ google_search: {} }],
     });
   } catch (err) {
+    if (
+      err instanceof GeminiApiError &&
+      (err.isTransient || err.isDailyQuota || err.status === 401 || err.status === 403)
+    ) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message.toLowerCase() : '';
     const isAuthOrQuota =
       msg.includes('api key') ||
       msg.includes('quota') ||
       msg.includes('permission') ||
-      msg.includes('rate limit');
+      msg.includes('rate limit') ||
+      msg.includes('temporarily busy');
     if (isAuthOrQuota) {
       throw err;
     }
     // Graceful fallback without google_search tool
     return callGemini(settings, model, body);
-  }
-}
-
-/**
- * Calls Gemini with Google Search grounding for JSON-structured review verification,
- * falling back to strict JSON mode if grounded output cannot be parsed or tools fail.
- */
-async function callGeminiJsonWithSearchFallback<T>(
-  settings: AppSettings,
-  model: string,
-  bodyWithoutMime: Record<string, unknown>
-): Promise<T> {
-  try {
-    const groundedData = await callGemini(settings, model, {
-      ...bodyWithoutMime,
-      tools: [{ google_search: {} }],
-    });
-    return parseJsonResponse<T>(extractTextFromResponse(groundedData));
-  } catch (err) {
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    const isAuthOrQuota =
-      msg.includes('api key') ||
-      msg.includes('quota') ||
-      msg.includes('rate limit');
-    if (isAuthOrQuota) {
-      throw err;
-    }
-    const existingConfig =
-      (bodyWithoutMime.generationConfig as Record<string, unknown> | undefined) || {};
-    const fallbackData = await callGemini(settings, model, {
-      ...bodyWithoutMime,
-      generationConfig: {
-        ...existingConfig,
-        responseMimeType: 'application/json',
-      },
-    });
-    return parseJsonResponse<T>(extractTextFromResponse(fallbackData));
   }
 }
 
@@ -850,19 +932,22 @@ Return ONLY valid JSON (no Markdown commentary outside JSON) matching this schem
 }
 `;
 
-  const parsed = await callGeminiJsonWithSearchFallback<{
+  const data = await callGemini(settings, settings.textModel, {
+    contents: [{ role: 'user', parts: [...pdfParts, { text: prompt }] }],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json',
+    },
+  });
+
+  const parsed = parseJsonResponse<{
     results: Array<{
       id: string;
       status: 'ok' | 'needs_clarification';
       clarificationQuestionEn?: string;
       resolutionNoteEn?: string;
     }>;
-  }>(settings, settings.textModel, {
-    contents: [{ role: 'user', parts: [...pdfParts, { text: prompt }] }],
-    generationConfig: {
-      temperature: 0.2,
-    },
-  });
+  }>(extractTextFromResponse(data));
 
   return items.map((item) => {
     const found = parsed.results?.find((r) => r.id === item.id);
@@ -950,19 +1035,22 @@ Return ONLY valid JSON matching this schema:
 }
 `;
 
-  const parsed = await callGeminiJsonWithSearchFallback<{
+  const data = await callGemini(settings, settings.textModel, {
+    contents: [{ role: 'user', parts: [...pdfParts, { text: prompt }] }],
+    generationConfig: {
+      temperature: 0.25,
+      responseMimeType: 'application/json',
+    },
+  });
+
+  const parsed = parseJsonResponse<{
     results: Array<{
       id: string;
       resolved: boolean;
       updatedSentence: string;
       feedbackEn: string;
     }>;
-  }>(settings, settings.textModel, {
-    contents: [{ role: 'user', parts: [...pdfParts, { text: prompt }] }],
-    generationConfig: {
-      temperature: 0.25,
-    },
-  });
+  }>(extractTextFromResponse(data));
 
   return items.map((item) => {
     const found = parsed.results?.find((r) => r.id === item.id);
@@ -1040,16 +1128,19 @@ Return ONLY valid JSON:
 }
 `;
 
-  const parsed = await callGeminiJsonWithSearchFallback<{
-    resolved: boolean;
-    updatedSentence: string;
-    feedbackEn: string;
-  }>(settings, settings.textModel, {
+  const data = await callGemini(settings, settings.textModel, {
     contents: [{ role: 'user', parts: [...pdfParts, { text: prompt }] }],
     generationConfig: {
       temperature: 0.25,
+      responseMimeType: 'application/json',
     },
   });
+
+  const parsed = parseJsonResponse<{
+    resolved: boolean;
+    updatedSentence: string;
+    feedbackEn: string;
+  }>(extractTextFromResponse(data));
 
   return {
     resolved: Boolean(parsed.resolved),

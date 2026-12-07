@@ -61,9 +61,30 @@ export function loadSession(): SessionState {
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return { ...INITIAL_SESSION };
     const parsed = JSON.parse(raw) as Partial<SessionState>;
+    const safeRecord = <T>(val: unknown): Record<string, T> =>
+      val && typeof val === 'object' && !Array.isArray(val)
+        ? (val as Record<string, T>)
+        : {};
+
     return {
       ...INITIAL_SESSION,
       ...parsed,
+      extractedChunks: Array.isArray(parsed.extractedChunks) ? parsed.extractedChunks : [],
+      selectedChunkIds: Array.isArray(parsed.selectedChunkIds) ? parsed.selectedChunkIds : [],
+      chunkChatsById: safeRecord(parsed.chunkChatsById),
+      practiceByChunk: safeRecord(parsed.practiceByChunk),
+      draftsByChunk: safeRecord(parsed.draftsByChunk),
+      reviewedDraftsSnapshot: safeRecord(parsed.reviewedDraftsSnapshot),
+      reviewedSentences: Array.isArray(parsed.reviewedSentences)
+        ? parsed.reviewedSentences.map((s) => ({
+            ...s,
+            history: Array.isArray(s?.history) ? s.history : [],
+          }))
+        : [],
+      reviewChatsBySentenceId: safeRecord(parsed.reviewChatsBySentenceId),
+      selectedSentenceByChunk: safeRecord(parsed.selectedSentenceByChunk),
+      shadowingItems: Array.isArray(parsed.shadowingItems) ? parsed.shadowingItems : [],
+      shadowingSnapshot: safeRecord(parsed.shadowingSnapshot),
     };
   } catch {
     return { ...INITIAL_SESSION };
