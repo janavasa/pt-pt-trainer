@@ -44,8 +44,6 @@ interface Step5AudioDrillProps {
   onOpenSettings: () => void;
 }
 
-type DrillScope = 'all9' | 'top3';
-
 interface CachedDrillBundle {
   clips: DecodedAudioClip[];
   combined: CombinedDrillAudio;
@@ -76,7 +74,6 @@ export const Step5AudioDrill: React.FC<Step5AudioDrillProps> = ({
   onBack,
   onOpenSettings,
 }) => {
-  const [drillScope, setDrillScope] = useState<DrillScope>('all9');
   const [cache, setCache] = useState<Record<string, CachedDrillBundle>>({});
   const [isSynthesizing, setIsSynthesizing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -94,37 +91,9 @@ export const Step5AudioDrill: React.FC<Step5AudioDrillProps> = ({
 
   const masterAudioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Build unified sentence lists (all 9 validated personal sentences + top 3 chosen shadowing sentences)
-  const allFinalSentences: DrillDisplaySentence[] = useMemo(() => {
-    const shadowingBySentenceId = new Map<string, ShadowingItem>();
-    shadowingItems.forEach((item) => shadowingBySentenceId.set(item.sentenceId, item));
-
-    if (session.reviewedSentences.length > 0) {
-      return session.reviewedSentences.map((s) => {
-        const shadow = shadowingBySentenceId.get(s.id);
-        return {
-          id: s.id,
-          chunkId: s.chunkId,
-          plainSentence: s.currentText,
-          markedHtml: shadow?.markedHtml,
-          ipa: shadow?.ipa,
-          isSelectedForShadowing: Boolean(shadow),
-        };
-      });
-    }
-
-    return shadowingItems.map((item) => ({
-      id: item.sentenceId,
-      chunkId: item.chunkId,
-      plainSentence: item.plainSentence,
-      markedHtml: item.markedHtml,
-      ipa: item.ipa,
-      isSelectedForShadowing: true,
-    }));
-  }, [session.reviewedSentences, shadowingItems]);
-
+  // Build drill list exclusively from the 3 final sentences selected in Step 3 (matching Step 4)
   const activeDrillSentences: DrillDisplaySentence[] = useMemo(() => {
-    if (drillScope === 'top3' && shadowingItems.length > 0) {
+    if (shadowingItems.length > 0) {
       return shadowingItems.map((item) => ({
         id: item.sentenceId,
         chunkId: item.chunkId,
@@ -134,11 +103,29 @@ export const Step5AudioDrill: React.FC<Step5AudioDrillProps> = ({
         isSelectedForShadowing: true,
       }));
     }
-    return allFinalSentences;
-  }, [drillScope, allFinalSentences, shadowingItems]);
+
+    return session.selectedChunkIds
+      .map((chunkId) => {
+        const sentenceId = session.selectedSentenceByChunk[chunkId];
+        const sentence = session.reviewedSentences.find((s) => s.id === sentenceId);
+        if (!sentence) return null;
+        return {
+          id: sentence.id,
+          chunkId: sentence.chunkId,
+          plainSentence: sentence.currentText,
+          isSelectedForShadowing: true,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  }, [
+    shadowingItems,
+    session.selectedChunkIds,
+    session.selectedSentenceByChunk,
+    session.reviewedSentences,
+  ]);
 
   const sentencesSignature = activeDrillSentences.map((i) => i.plainSentence).join('||');
-  const cacheKey = `${drillScope}::${speedMode}::${settings.ttsModel}::${settings.ttsVoice}::${sentencesSignature}`;
+  const cacheKey = `${speedMode}::${settings.ttsModel}::${settings.ttsVoice}::${sentencesSignature}`;
   const currentBundle = cache[cacheKey];
 
   const markdownContent = useMemo(() => buildObsidianMarkdown(session), [session]);
@@ -288,10 +275,9 @@ export const Step5AudioDrill: React.FC<Step5AudioDrillProps> = ({
     if (!currentBundle) return;
     const today = new Date().toISOString().slice(0, 10);
     const speedTag = speedMode === 'natural' ? 'natural' : 'slow';
-    const scopeTag = drillScope === 'all9' ? 'full-9' : 'top-3';
     const a = document.createElement('a');
     a.href = currentBundle.combined.wavUrl;
-    a.download = `pt-pt-drill-${scopeTag}-${speedTag}-${today}.wav`;
+    a.download = `pt-pt-drill-${speedTag}-${today}.wav`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -403,37 +389,12 @@ export const Step5AudioDrill: React.FC<Step5AudioDrillProps> = ({
               Sequential Shadowing Drill (2× per sentence)
             </h3>
             <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-secondary)' }}>
-              Synthesizes all {activeDrillSentences.length} sentences in 1 batch call, then
-              inserts comfortable repeat pauses between each sentence.
+              Synthesizes your {activeDrillSentences.length} selected sentences in 1 batch call,
+              then inserts comfortable repeat pauses between each sentence.
             </p>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 10 }}>
-            {allFinalSentences.length > shadowingItems.length && shadowingItems.length > 0 && (
-              <div className="segmented" role="radiogroup" aria-label="Full drill scope">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={drillScope === 'all9'}
-                  className={`segmented-btn ${drillScope === 'all9' ? 'active' : ''}`}
-                  disabled={isSynthesizing}
-                  onClick={() => setDrillScope('all9')}
-                >
-                  All {allFinalSentences.length} Sentences
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={drillScope === 'top3'}
-                  className={`segmented-btn ${drillScope === 'top3' ? 'active' : ''}`}
-                  disabled={isSynthesizing}
-                  onClick={() => setDrillScope('top3')}
-                >
-                  {shadowingItems.length} Selected Shadowing
-                </button>
-              </div>
-            )}
-
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               <button
                 type="button"
@@ -552,9 +513,10 @@ export const Step5AudioDrill: React.FC<Step5AudioDrillProps> = ({
         ) : (
           <div className="timeline-status" style={{ marginTop: 14 }}>
             <span>
-              Click <strong>&ldquo;Play Full Drill&rdquo;</strong> to synthesize all{' '}
-              {activeDrillSentences.length} sentences in <strong>1 single Gemini TTS request</strong>{' '}
-              ({settings.ttsModel} · {settings.ttsVoice}).
+              Click <strong>&ldquo;Play Full Drill&rdquo;</strong> to synthesize your{' '}
+              {activeDrillSentences.length} selected sentences in{' '}
+              <strong>1 single Gemini TTS request</strong> ({settings.ttsModel} ·{' '}
+              {settings.ttsVoice}).
             </span>
           </div>
         )}
@@ -573,7 +535,7 @@ export const Step5AudioDrill: React.FC<Step5AudioDrillProps> = ({
           }}
         >
           <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
-            Individual Sentence Playback ({activeDrillSentences.length} Sentences)
+            Individual Sentence Playback ({activeDrillSentences.length} Selected Sentences)
           </h3>
           <span className="badge badge-success">
             <Volume2 size={12} />
