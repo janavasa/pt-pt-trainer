@@ -7,7 +7,7 @@ import {
   ShadowingItem,
 } from '../types';
 import { generateShadowingGuides } from '../services/gemini';
-import { renderShadowingMarkedHtml } from '../utils/sentences';
+import { ShadowingSentence } from './ShadowingSentence';
 
 interface Step4ShadowingProps {
   settings: AppSettings;
@@ -55,12 +55,13 @@ export const Step4Shadowing: React.FC<Step4ShadowingProps> = ({
 
   const currentSnapshot: Record<string, string> = {};
   chosenSelections.forEach((sel) => {
-    currentSnapshot[sel.chunkId] = `${sel.sentenceId}::${sel.sentence}`;
+    currentSnapshot[sel.chunkId] = `v2::${sel.sentenceId}::${sel.sentence}`;
   });
 
   const needsGeneration =
     chosenSelections.length > 0 &&
     (shadowingItems.length !== chosenSelections.length ||
+      shadowingItems.some((item) => !item.markedSentence) ||
       chosenSelections.some(
         (sel) => shadowingSnapshot[sel.chunkId] !== currentSnapshot[sel.chunkId]
       ));
@@ -102,8 +103,10 @@ export const Step4Shadowing: React.FC<Step4ShadowingProps> = ({
             Step 4: Clean Shadowing Guide
           </h2>
           <p className="page-description">
-            Underlined syllables show primary stress, <code>/</code> marks natural thought pauses,
-            followed by Lisbon European Portuguese IPA.{' '}
+            Syllables are separated by dots (<code>.</code>),{' '}
+            <strong className="shadowing-stress">bold green syllables</strong> show primary stress,
+            and <code>/</code> marks natural thought pauses, followed by Lisbon European Portuguese
+            IPA.{' '}
             <a
               href="https://european-portuguese.info/"
               target="_blank"
@@ -145,11 +148,8 @@ export const Step4Shadowing: React.FC<Step4ShadowingProps> = ({
         <div className="shadowing-list">
           {shadowingItems.map((item) => (
             <article key={item.sentenceId} className="shadowing-card">
-              <p
-                className="shadowing-marked"
-                dangerouslySetInnerHTML={{
-                  __html: renderShadowingMarkedHtml(item.markedHtml, item.ipa),
-                }}
+              <ShadowingSentence
+                text={item.markedSentence || item.markedHtml || item.plainSentence}
               />
               <p className="shadowing-ipa">{item.ipa}</p>
             </article>

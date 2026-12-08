@@ -93,8 +93,10 @@ export interface ShadowingItem {
   chunkId: string;
   sentenceId: string;
   plainSentence: string;
-  /** Standard capitalization, stressed syllables wrapped in <u>...</u>, natural pauses marked with / */
-  markedHtml: string;
+  /** Clean text divided into syllables with '.', stressed syllables wrapped in **...**, natural pauses marked with / */
+  markedSentence: string;
+  /** Legacy field kept optional for backward compatibility with older saved sessions */
+  markedHtml?: string;
   /** Lisbon standard European Portuguese IPA with primary stress ˈ */
   ipa: string;
 }

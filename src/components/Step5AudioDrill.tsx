@@ -31,8 +31,8 @@ import {
   splitBatchAudioIntoSentences,
 } from '../utils/audioEngine';
 import { buildObsidianMarkdown } from '../utils/markdownExport';
-import { renderShadowingMarkedHtml } from '../utils/sentences';
 import { speakPtPtInstant, stopPtPtWebSpeech } from '../utils/webSpeech';
+import { ShadowingSentence } from './ShadowingSentence';
 
 interface Step5AudioDrillProps {
   settings: AppSettings;
@@ -53,7 +53,7 @@ interface DrillDisplaySentence {
   id: string;
   chunkId: string;
   plainSentence: string;
-  markedHtml?: string;
+  markedSentence?: string;
   ipa?: string;
   isSelectedForShadowing: boolean;
 }
@@ -98,7 +98,7 @@ export const Step5AudioDrill: React.FC<Step5AudioDrillProps> = ({
         id: item.sentenceId,
         chunkId: item.chunkId,
         plainSentence: item.plainSentence,
-        markedHtml: item.markedHtml,
+        markedSentence: item.markedSentence || item.markedHtml,
         ipa: item.ipa,
         isSelectedForShadowing: true,
       }));
@@ -590,13 +590,10 @@ export const Step5AudioDrill: React.FC<Step5AudioDrillProps> = ({
                   )}
                 </div>
 
-                {item.markedHtml ? (
-                  <p
-                    className="shadowing-marked"
+                {item.markedSentence ? (
+                  <ShadowingSentence
+                    text={item.markedSentence}
                     style={{ fontSize: 18, margin: '2px 0 4px' }}
-                    dangerouslySetInnerHTML={{
-                      __html: renderShadowingMarkedHtml(item.markedHtml, item.ipa),
-                    }}
                   />
                 ) : (
                   <p

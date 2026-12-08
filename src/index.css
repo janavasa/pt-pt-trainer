@@ -1677,19 +1677,25 @@ select {
 .shadowing-marked {
   font-family: var(--font-serif);
   font-size: 24px;
+  font-weight: 400;
   line-height: 1.65;
   color: var(--ink-primary);
   margin: 0 0 14px;
   letter-spacing: -0.005em;
 }
 
-.shadowing-marked u {
-  color: var(--accent-primary);
-  text-decoration: underline;
-  text-decoration-color: var(--accent-primary);
-  text-decoration-thickness: 2.5px;
-  text-underline-offset: 4px;
+.shadowing-stress {
+  color: #0d7a38;
   font-weight: 700;
+  text-decoration: none;
+}
+
+.shadowing-pause {
+  display: inline-block;
+  color: var(--ink-muted);
+  opacity: 0.6;
+  font-weight: 400;
+  padding: 0 4px;
 }
 
 .ipa-reference-link {

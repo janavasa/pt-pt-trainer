@@ -10,7 +10,7 @@ import {
   ReviewedSentence,
   ShadowingItem,
 } from '../types';
-import { renderShadowingMarkedHtml, stripMarkdownFormatting } from '../utils/sentences';
+import { normalizeShadowingMarkedText, stripMarkdownFormatting } from '../utils/sentences';
 import {
   checkSentencesBatchWithLanguageTool,
   checkTextWithLanguageTool,
@@ -1389,8 +1389,8 @@ RESPONSE RULES:
 }
 
 /**
- * Step 4: Generate Clean Shadowing Guide ([[syllable]] stressed syllables + / pauses + Lisbon PT-PT IPA
- * strictly anchored to https://european-portuguese.info/ phonological rules).
+ * Step 4: Generate Clean Shadowing Guide (european-portuguese.info syllable-dot format
+ * with **stressed** syllables + / pauses + Lisbon PT-PT IPA).
  */
 export async function generateShadowingGuides(
   settings: AppSettings,
@@ -1423,15 +1423,18 @@ EUROPEAN PORTUGUESE (LISBON STANDARD) PHONETIC & IPA RULES (ANCHORED TO https://
    - Primary word stress: place "ˈ" IMMEDIATELY BEFORE the stressed syllable of every stressed word (e.g., /liʒˈboɐ/, /pẽˈsaɾ/). Mark thought-group pauses in IPA with " | " matching the " / " pauses in the text.
 
 TASK:
-Create a clean, distraction-free European Portuguese (Lisbon standard PT-PT) Shadowing Guide for each of the following 3 personal sentences.
+Create a clean, distraction-free European Portuguese (Lisbon standard PT-PT) Shadowing Guide for each of the following personal sentences, formatted in the clean syllable-by-syllable style of https://european-portuguese.info/.
 
 For EACH sentence, produce ONLY:
 1. "markedSentence":
-   - Keep the EXACT wording, punctuation (commas, periods, question marks), and standard capitalization of the original sentence (**NEVER use ALL CAPS**).
-   - Wrap the **primary stressed syllable** of EVERY stressed content word in double square brackets: \`[[syllable]]\` (for example: "Eu es[[tou]] a pen[[sar]] / em [[ir]] a Lis[[bo]]a, / mas a[[in]]da não [[sei]] / a que [[ho]]ras.").
-   - CRITICAL FOR LONG OR MULTI-CLAUSE SENTENCES: Even when a sentence has commas and 3–5 " / " pause groups, you MUST put \`[[...]]\` around the stressed syllable of EVERY stressed word in EVERY clause from start to finish — NEVER leave any clause without \`[[...]]\` markers!
+   - Output clean plain text in the european-portuguese.info style: keep the exact wording and punctuation (commas, periods, question marks, exclamation marks), **NEVER use ALL CAPS**, and **NEVER output any HTML tags** (no <u>, <span>, <b>, etc.).
+   - Split EVERY multi-syllable word into its European Portuguese syllables separated by a dot "." (e.g., "o.lha", "pa.ra", "es.**tou**", "pen.**sar**", "Lis.**bo**.a", "pe.**que**.no", "a.**in**.da", "tra.**ba**.lho", "in.**crí**.vel"). Single-syllable words ("o", "de", "**há**", "**pôr**", "**sol**", "**trás**") have no internal syllable dot.
+   - Wrap ONLY the **primary stressed syllable** of EVERY stressed word in double asterisks \`**syllable**\`, placing syllable dots OUTSIDE the \`**...**\` markers — for example:
+     "o.lha pa.ra **trás**, / **há** o **pôr** de **sol** in.**crí**.vel."
+     "eu es.**tou** a pen.**sar** / em **ir** a Lis.**bo**.a, / mas a.**in**.da não **sei** / a que **ho**.ras."
+   - Leave unstressed function words (articles "o, a, os, as, um, u.ma", unstressed prepositions/contractions "de, do, da, em, no, na, por, pe.lo, pa.ra, com", conjunctions "e, que, mas, se", and unstressed clitic pronouns "me, te, se, lhe, nos", including hyphenated enclitics like "**sin**.to-me") WITHOUT \`**...**\`, while still separating multi-syllable ones with "." (e.g., "pa.ra", "u.ma", "pe.lo").
+   - CRITICAL FOR LONG OR MULTI-CLAUSE SENTENCES: Put \`**...**\` around the stressed syllable of EVERY stressed word in EVERY clause from start to finish — NEVER leave any clause without \`**...**\` markers!
    - Mark natural thought-group pauses using " / " (spaced forward slash).
-   - Do NOT use HTML tags or Markdown asterisks — use ONLY \`[[...]]\` and \` / \`.
 2. "ipa":
    - Accurate European Portuguese (Lisbon standard) IPA transcription enclosed in /.../ strictly following the european-portuguese.info rules above (e.g., "/ew ʃˈto ɐ pẽˈsaɾ | ɐ̃j̃ ˈiɾ ɐ liʒˈboɐ | mɐʒ ɐˈĩdɐ nɐ̃w̃ ˈsɐj | ɐ kɨ ˈɔɾɐʃ/").
 
@@ -1481,7 +1484,7 @@ Return ONLY valid JSON:
       chunkId: sel.chunkId,
       sentenceId: sel.sentenceId,
       plainSentence: sel.sentence,
-      markedHtml: renderShadowingMarkedHtml(rawMarked, ipa),
+      markedSentence: normalizeShadowingMarkedText(rawMarked),
       ipa,
     };
   });
