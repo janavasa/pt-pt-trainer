@@ -3,6 +3,8 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  Check,
+  Flag,
   HelpCircle,
   Loader2,
   RefreshCw,
@@ -13,14 +15,17 @@ import {
 import {
   AppSettings,
   CefrLevel,
+  CustomExtractionRule,
   ExtractedChunk,
   PracticeCardData,
 } from '../types';
 import {
+  fixPracticeVariationMistake,
   generateJournalingQuestionsBatch,
   generatePracticeCards,
   generateSampleAnswer,
 } from '../services/gemini';
+import { submitMistakeForSharedVerification } from '../services/supabaseRules';
 import { parseLearnerSentences } from '../utils/sentences';
 import { speakPtPtInstant, stopPtPtWebSpeech } from '../utils/webSpeech';
 
@@ -30,6 +35,7 @@ interface Step2PracticeProps {
   selectedChunks: ExtractedChunk[];
   practiceByChunk: Record<string, PracticeCardData>;
   draftsByChunk: Record<string, string>;
+  learnedRules: CustomExtractionRule[];
   onPracticeGenerated: (cards: Record<string, PracticeCardData>) => void;
   onUpdatePrompt: (
     chunkId: string,
@@ -40,6 +46,12 @@ interface Step2PracticeProps {
       sampleAnswerPt?: string;
     }
   ) => void;
+  onUpdateVariation: (
+    chunkId: string,
+    variationIndex: number,
+    correctedSentence: string
+  ) => void;
+  onReportMistake: (ruleText: string, chunkContext?: string) => void;
   onSampleAnswerGenerated: (chunkId: string, sampleAnswerPt: string) => void;
   onChangeDraft: (chunkId: string, text: string) => void;
   onBack: () => void;
@@ -55,8 +67,11 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
   selectedChunks,
   practiceByChunk,
   draftsByChunk,
+  learnedRules,
   onPracticeGenerated,
   onUpdatePrompt,
+  onUpdateVariation,
+  onReportMistake,
   onSampleAnswerGenerated,
   onChangeDraft,
   onBack,
@@ -67,6 +82,8 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
   const [refreshingChunkId, setRefreshingChunkId] = useState<string | null>(null);
   const [loadingSampleChunkId, setLoadingSampleChunkId] = useState<string | null>(null);
   const [visibleSampleByChunk, setVisibleSampleByChunk] = useState<Record<string, boolean>>({});
+  const [fixingVariationKey, setFixingVariationKey] = useState<string | null>(null);
+  const [fixedVariationKeys, setFixedVariationKeys] = useState<Record<string, boolean>>({});
   const [speakingKey, setSpeakingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -106,7 +123,7 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
     setError(null);
     setIsLoadingCards(true);
 
-    generatePracticeCards(settings, missingChunks, cefrLevel)
+    generatePracticeCards(settings, missingChunks, cefrLevel, learnedRules)
       .then((generated) => {
         if (!cancelled) {
           onPracticeGenerated(generated);
@@ -235,6 +252,64 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
     }
   };
 
+  const handleReportVariationMistake = async (
+    chunk: ExtractedChunk,
+    vIdx: number,
+    faultySentence: string
+  ) => {
+    const varKey = `${chunk.id}::var::${vIdx}`;
+    if (fixingVariationKey) return;
+
+    if (!settings.apiKey.trim()) {
+      setError('Please configure your Gemini API Key in API Settings to fix a sentence.');
+      onOpenSettings();
+      return;
+    }
+
+    if (speakingKey === varKey) {
+      stopPtPtWebSpeech();
+      setSpeakingKey(null);
+    }
+
+    setError(null);
+    setFixingVariationKey(varKey);
+
+    try {
+      const card = practiceByChunk[chunk.id];
+      const fixed = await fixPracticeVariationMistake(settings, {
+        chunkText: chunk.chunk,
+        explanationEn: chunk.explanationEn,
+        usageNoteEn: card?.usageNoteEn,
+        cefrLevel,
+        faultySentence,
+      });
+
+      onUpdateVariation(chunk.id, vIdx, fixed.correctedSentence);
+      setFixedVariationKeys((prev) => ({ ...prev, [varKey]: true }));
+
+      if (fixed.correctedSentence.trim() !== faultySentence.trim()) {
+        const localRuleText = `${fixed.ruleSummary} (Avoid: "${faultySentence}" → Use: "${fixed.correctedSentence}")`;
+        onReportMistake(localRuleText, chunk.chunk);
+
+        // Background server-side verification & shared Supabase write (non-blocking)
+        void submitMistakeForSharedVerification({
+          originalSentence: faultySentence,
+          correctedSentence: fixed.correctedSentence,
+          proposedRule: fixed.ruleSummary,
+          chunkText: chunk.chunk,
+          geminiApiKey: settings.apiKey,
+          textModel: settings.textModel,
+        });
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not repair the reported variation sentence.'
+      );
+    } finally {
+      setFixingVariationKey(null);
+    }
+  };
+
   const sentenceCounts = selectedChunks.map((chunk) => ({
     chunkId: chunk.id,
     count: parseLearnerSentences(draftsByChunk[chunk.id] || '').length,
@@ -333,18 +408,49 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
                           {card.variationsPt.map((variation, vIdx) => {
                             const varKey = `${chunk.id}::var::${vIdx}`;
                             const isSpeakingVar = speakingKey === varKey;
+                            const isFixingThisVar = fixingVariationKey === varKey;
+                            const wasFixed = Boolean(fixedVariationKeys[varKey]);
                             return (
                               <li key={vIdx} className="variation-row">
-                                <span>{variation}</span>
-                                <button
-                                  type="button"
-                                  className={`listen-icon-btn ${isSpeakingVar ? 'active' : ''}`}
-                                  onClick={() => handleListenInstant(varKey, variation)}
-                                  title="Listen in PT-PT (Web Speech · 0 API calls)"
-                                  aria-label={`Listen to variation ${vIdx + 1}`}
-                                >
-                                  {isSpeakingVar ? <Square size={11} /> : <Volume2 size={13} />}
-                                </button>
+                                <span style={{ flex: 1 }}>{variation}</span>
+                                <div className="variation-row-actions">
+                                  {wasFixed && !isFixingThisVar && (
+                                    <span className="report-saved-badge">
+                                      <Check size={12} />
+                                      Corrected
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="report-link-btn"
+                                    disabled={Boolean(fixingVariationKey)}
+                                    onClick={() =>
+                                      handleReportVariationMistake(chunk, vIdx, variation)
+                                    }
+                                    title="Fix a PT-PT grammar or agreement mistake in this example sentence"
+                                  >
+                                    {isFixingThisVar ? (
+                                      <>
+                                        <Loader2 size={11} className="spin" />
+                                        Fixing...
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Flag size={12} />
+                                        Report mistake
+                                      </>
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`listen-icon-btn ${isSpeakingVar ? 'active' : ''}`}
+                                    onClick={() => handleListenInstant(varKey, variation)}
+                                    title="Listen in PT-PT (Web Speech · 0 API calls)"
+                                    aria-label={`Listen to variation ${vIdx + 1}`}
+                                  >
+                                    {isSpeakingVar ? <Square size={11} /> : <Volume2 size={13} />}
+                                  </button>
+                                </div>
                               </li>
                             );
                           })}

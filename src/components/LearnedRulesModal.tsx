@@ -154,35 +154,43 @@ export const LearnedRulesModal: React.FC<LearnedRulesModalProps> = ({
                   ) : (
                     <>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        {rule.chunkContext && (
+                        {rule.isShared ? (
                           <div className="rule-context-tag">
-                            Reported on: &ldquo;{rule.chunkContext}&rdquo;
+                            Verified Shared Rule (Supabase)
                           </div>
+                        ) : (
+                          rule.chunkContext && (
+                            <div className="rule-context-tag">
+                              Reported on: &ldquo;{rule.chunkContext}&rdquo;
+                            </div>
+                          )
                         )}
                         <div className="rule-item-text">{rule.ruleText}</div>
                       </div>
-                      <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ padding: '6px 8px' }}
-                          onClick={() => handleStartEdit(rule)}
-                          aria-label="Edit rule"
-                          title="Edit rule"
-                        >
-                          <Pencil size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ padding: '6px 8px', color: 'var(--danger)' }}
-                          onClick={() => onDeleteRule(rule.id)}
-                          aria-label="Delete rule"
-                          title="Delete rule"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
+                      {!rule.isShared && (
+                        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ padding: '6px 8px' }}
+                            onClick={() => handleStartEdit(rule)}
+                            aria-label="Edit rule"
+                            title="Edit rule"
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ padding: '6px 8px', color: 'var(--danger)' }}
+                            onClick={() => onDeleteRule(rule.id)}
+                            aria-label="Delete rule"
+                            title="Delete rule"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>

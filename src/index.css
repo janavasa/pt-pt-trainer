@@ -1136,6 +1136,18 @@ select {
   gap: 10px;
 }
 
+.variation-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.report-link-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
 .pending-sentence-input {
   flex: 1;
   min-width: 240px;

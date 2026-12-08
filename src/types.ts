@@ -28,6 +28,8 @@ export interface CustomExtractionRule {
   ruleText: string;
   chunkContext?: string;
   createdAt: string;
+  /** True when loaded from the shared verified Supabase learned_rules table */
+  isShared?: boolean;
 }
 
 export interface ChunkChatMessage {

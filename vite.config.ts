@@ -1,8 +1,10 @@
 import fs from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { defineConfig, Plugin } from 'vite';
+import { defineConfig, loadEnv, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import reportMistakeHandler from './api/report-mistake';
 
 interface LocalGrammarFilePayload {
   id: string;
@@ -143,11 +145,47 @@ function grammarSourcesPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), grammarSourcesPlugin()],
-  cacheDir: path.join(os.tmpdir(), 'pt-pt-trainer-vite-cache'),
-  server: {
-    port: 5173,
-    open: false,
-  },
+function reportMistakeApiPlugin(envVars: Record<string, string>): Plugin {
+  const attachMiddleware = (middlewares: {
+    use: (
+      fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void
+    ) => void;
+  }) => {
+    middlewares.use((req, res, next) => {
+      const pathname = (req.url || '').split('?')[0];
+      if (pathname !== '/api/report-mistake') {
+        next();
+        return;
+      }
+      // Hydrate process.env with local .env keys on the Node dev/preview server only
+      for (const [k, v] of Object.entries(envVars)) {
+        if (process.env[k] === undefined) {
+          process.env[k] = v;
+        }
+      }
+      void reportMistakeHandler(req, res);
+    });
+  };
+
+  return {
+    name: 'pt-pt-report-mistake-api',
+    configureServer(server) {
+      attachMiddleware(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      attachMiddleware(server.middlewares);
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  const envVars = loadEnv(mode, process.cwd(), '');
+  return {
+    plugins: [react(), grammarSourcesPlugin(), reportMistakeApiPlugin(envVars)],
+    cacheDir: path.join(os.tmpdir(), 'pt-pt-trainer-vite-cache'),
+    server: {
+      port: 5173,
+      open: false,
+    },
+  };
 });

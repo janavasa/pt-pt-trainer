@@ -11,6 +11,11 @@ import {
   ShadowingItem,
 } from '../types';
 import { renderShadowingMarkedHtml, stripMarkdownFormatting } from '../utils/sentences';
+import {
+  checkSentencesBatchWithLanguageTool,
+  checkTextWithLanguageTool,
+  formatLanguageToolIssuesForPrompt,
+} from './languageTool';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
@@ -601,13 +606,15 @@ RESPONSE RULES:
 }
 
 /**
- * Step 2: Generate practice card data (usage note, 2-3 PT-PT variations, and 4 personal journaling
- * questions if not already pre-generated in Step 1) calibrated to the selected CEFR level.
+ * Step 2: Generate practice card data (usage note, 2-3 PT-PT variations with Chain-of-Verification
+ * + automatic LanguageTool pt-PT verification & 1-shot repair, and 4 personal journaling questions)
+ * calibrated to the selected CEFR level.
  */
 export async function generatePracticeCards(
   settings: AppSettings,
   chunks: ExtractedChunk[],
-  cefrLevel: CefrLevel
+  cefrLevel: CefrLevel,
+  learnedRules: CustomExtractionRule[] = []
 ): Promise<Record<string, PracticeCardData>> {
   const chunkList = chunks
     .map((c, i) => {
@@ -618,9 +625,21 @@ export async function generatePracticeCards(
     })
     .join('\n');
 
+  const rulesBlock =
+    learnedRules.length > 0
+      ? `\nVERIFIED PT-PT GRAMMAR RULES & MISTAKES TO AVOID (FOLLOW STRICTLY):\n${learnedRules
+          .slice(0, 25)
+          .map((r, i) =>
+            r.chunkContext
+              ? `${i + 1}. [Regarding "${r.chunkContext}"]: ${r.ruleText}`
+              : `${i + 1}. ${r.ruleText}`
+          )
+          .join('\n')}\n`
+      : '';
+
   const prompt = `
 ${PT_PT_SYSTEM_RULES}
-
+${rulesBlock}
 TASK:
 Create written practice materials for the following European Portuguese (PT-PT) chunks, strictly calibrated to CEFR level **${cefrLevel}**.
 
@@ -630,11 +649,20 @@ CEFR Calibration Guide for YOUR generated examples & prompts:
 - B1: Natural personal experiences, opinions, plans, varied tenses used clearly in everyday PT-PT.
 - B2: Nuanced, idiomatic everyday and professional PT-PT contexts, natural spoken register.
 
+CHAIN-OF-VERIFICATION AGREEMENT RULE (MANDATORY — ZERO PERSON/PRONOUN MIXING):
+Before writing ANY Portuguese variation sentence or sample answer, you MUST first fill "grammaticalSubjectAndPerson" (e.g., "1st person singular (eu)", "2nd person singular informal (tu)", "3rd person singular formal (você / o senhor / a senhora)", "3rd person singular (ele / ela)", "1st person plural (nós)") and then enforce 100% strict European Portuguese agreement across EVERY word in that sentence:
+- If "2nd person singular informal (tu)": verbs MUST use "tu" conjugation (e.g., vais, estás, tens, podes, disseste, fizeste), clitics MUST be "te / -te", and possessives MUST be "o teu / a tua / os teus / as tuas" — NEVER mix "tu" with "seu/sua", "você", or "lhe"!
+- If "3rd person singular formal" or "3rd person singular (ele/ela)": verbs MUST use 3rd-person singular conjugation (vai, está, tem, pode), clitics "o/a/lhe/se", possessives "o seu / a sua" (or "dele/dela") — NEVER mix with "te" or "teu/tua" or 2nd-person verbs!
+- Enforce strict PT-PT clitic placement (ênclise in affirmative main clauses like "sinto-me", próclise after attractors like "não me sinto", "que se passa", "já te disse") and "estar a + infinitive".
+
 For EACH chunk, generate:
 1. "usageNoteEn": A brief, practical usage note in English (1–2 sentences: how/when Portuguese speakers use it, any preposition/enclisis pattern to watch).
-2. "variationsPt": An array of **2 to 3 natural European Portuguese (PT-PT)** example sentences showing the chunk in realistic contexts calibrated to ${cefrLevel}. Strictly PT-PT (never PT-BR).
-3. "journalingQuestions": An array of **4 distinct personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, using natural "tu" address, each covering a different everyday angle. (If "firstJournalingQuestion" was provided in the input, keep it as item 1 and generate 3 additional distinct PT-PT questions.)
-4. "sample_answer": **1 natural personal sample answer** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, directly answering the first question in "journalingQuestions" using the target chunk.
+2. "variations": An array of **3 natural European Portuguese (PT-PT)** example objects calibrated to ${cefrLevel}, where each object has:
+   - "grammaticalSubjectAndPerson": declared FIRST (vary grammatical persons naturally across the 3 examples)
+   - "sentencePt": the strictly PT-PT sentence matching "grammaticalSubjectAndPerson" and naturally using the chunk
+3. "journalingQuestions": An array of **4 distinct personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, using natural "tu" address ("te/teu/tua" + "tu" verb form), each covering a different everyday angle. (If "firstJournalingQuestion" was provided in the input, keep it as item 1 and generate 3 additional distinct PT-PT questions.)
+4. "sampleAnswerSubjectAndPerson": e.g. "1st person singular (eu)" — declared BEFORE "sample_answer".
+5. "sample_answer": **1 natural personal sample answer** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, matching "sampleAnswerSubjectAndPerson" and directly answering the first question in "journalingQuestions" using the target chunk.
 
 CHUNKS:
 ${chunkList}
@@ -645,8 +673,14 @@ Return ONLY valid JSON matching this schema:
     {
       "chunkId": "string (exact id from input)",
       "usageNoteEn": "string",
-      "variationsPt": ["string", "string", "string"],
+      "variations": [
+        {
+          "grammaticalSubjectAndPerson": "string",
+          "sentencePt": "string"
+        }
+      ],
       "journalingQuestions": ["string", "string", "string", "string"],
+      "sampleAnswerSubjectAndPerson": "string",
       "sample_answer": "string"
     }
   ]
@@ -656,7 +690,7 @@ Return ONLY valid JSON matching this schema:
   const data = await callGemini(settings, settings.textModel, {
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: {
-      temperature: 0.5,
+      temperature: 0.45,
       responseMimeType: 'application/json',
     },
   });
@@ -665,9 +699,14 @@ Return ONLY valid JSON matching this schema:
     cards: Array<{
       chunkId: string;
       usageNoteEn: string;
-      variationsPt: string[];
+      variations?: Array<{
+        grammaticalSubjectAndPerson?: string;
+        sentencePt?: string;
+      }>;
+      variationsPt?: string[];
       journalingQuestions?: string[];
       journalingPromptPt?: string;
+      sampleAnswerSubjectAndPerson?: string;
       sample_answer?: string;
     }>;
   }>(extractTextFromResponse(data));
@@ -685,16 +724,28 @@ Return ONLY valid JSON matching this schema:
         ? [String(match.journalingPromptPt).trim()].filter(Boolean)
         : [];
 
-      const pool = preGenerated.length >= 4 ? preGenerated.slice(0, 4) : fromApi.length > 0 ? fromApi.slice(0, 4) : preGenerated;
+      const pool =
+        preGenerated.length >= 4
+          ? preGenerated.slice(0, 4)
+          : fromApi.length > 0
+          ? fromApi.slice(0, 4)
+          : preGenerated;
       const firstPrompt = pool[0] || '';
+
+      const extractedVariations = Array.isArray(match.variations)
+        ? match.variations
+            .map((v) => String(v?.sentencePt || '').trim())
+            .filter(Boolean)
+            .slice(0, 3)
+        : (match.variationsPt || [])
+            .map((v) => String(v).trim())
+            .filter(Boolean)
+            .slice(0, 3);
 
       result[chunk.id] = {
         chunkId: chunk.id,
         usageNoteEn: String(match.usageNoteEn || '').trim(),
-        variationsPt: (match.variationsPt || [])
-          .map((v) => String(v).trim())
-          .filter(Boolean)
-          .slice(0, 3),
+        variationsPt: extractedVariations,
         journalingPromptPt: firstPrompt,
         journalingQuestions: pool,
         questionIndex: 0,
@@ -705,7 +756,163 @@ Return ONLY valid JSON matching this schema:
     }
   }
 
+  // Automatic LanguageTool (pt-PT) verification across all generated variation sentences (3s timeout, non-blocking)
+  const flatRefs: Array<{ chunkId: string; chunkText: string; varIdx: number; sentence: string }> = [];
+  for (const chunk of chunks) {
+    const card = result[chunk.id];
+    if (!card) continue;
+    card.variationsPt.forEach((sentence, varIdx) => {
+      flatRefs.push({
+        chunkId: chunk.id,
+        chunkText: chunk.chunk,
+        varIdx,
+        sentence,
+      });
+    });
+  }
+
+  if (flatRefs.length > 0) {
+    const issuesByIndex = await checkSentencesBatchWithLanguageTool(
+      flatRefs.map((r) => r.sentence),
+      3000
+    );
+
+    if (issuesByIndex.size > 0) {
+      const flaggedItems = Array.from(issuesByIndex.entries()).map(([idx, issues]) => ({
+        idx,
+        chunkText: flatRefs[idx].chunkText,
+        sentence: flatRefs[idx].sentence,
+        issuesReport: formatLanguageToolIssuesForPrompt(issues),
+      }));
+
+      try {
+        const repairPrompt = `
+${PT_PT_SYSTEM_RULES}
+
+TASK:
+LanguageTool (pt-PT) detected grammatical or agreement issues in the following generated European Portuguese example sentence(s).
+Fix ONLY the reported issue(s) in each sentence while keeping the target PT-PT chunk, natural Lisbon European Portuguese phrasing, and exact person/pronoun/verb agreement.
+
+FLAGGED SENTENCES:
+${JSON.stringify(flaggedItems, null, 2)}
+
+For each item, first declare "grammaticalSubjectAndPerson" and then provide the repaired "correctedSentence".
+
+Return ONLY valid JSON:
+{
+  "repairs": [
+    {
+      "idx": number,
+      "grammaticalSubjectAndPerson": "string",
+      "correctedSentence": "string"
+    }
+  ]
+}
+`;
+        const repairData = await callGemini(settings, settings.textModel, {
+          contents: [{ role: 'user', parts: [{ text: repairPrompt }] }],
+          generationConfig: {
+            temperature: 0.15,
+            responseMimeType: 'application/json',
+          },
+        });
+
+        const repairParsed = parseJsonResponse<{
+          repairs?: Array<{
+            idx?: number;
+            correctedSentence?: string;
+          }>;
+        }>(extractTextFromResponse(repairData));
+
+        for (const rep of repairParsed.repairs || []) {
+          if (typeof rep.idx !== 'number') continue;
+          const fixedText = String(rep.correctedSentence || '').trim();
+          const targetRef = flatRefs[rep.idx];
+          if (fixedText && targetRef && result[targetRef.chunkId]) {
+            result[targetRef.chunkId].variationsPt[targetRef.varIdx] = fixedText;
+          }
+        }
+      } catch {
+        // Non-blocking: if one-shot repair fails, keep original generated sentences
+      }
+    }
+  }
+
   return result;
+}
+
+/**
+ * Step 2: One-click repair of a single reported variation sentence in NATURAL PT-PT VARIATIONS.
+ * Sends ONLY the specific chunk context and that single variation sentence (never Step 1 source text),
+ * enriched with LanguageTool (pt-PT) diagnostics when available.
+ */
+export async function fixPracticeVariationMistake(
+  settings: AppSettings,
+  params: {
+    chunkText: string;
+    explanationEn: string;
+    usageNoteEn?: string;
+    cefrLevel: CefrLevel;
+    faultySentence: string;
+  }
+): Promise<{ correctedSentence: string; ruleSummary: string }> {
+  const { chunkText, explanationEn, usageNoteEn, cefrLevel, faultySentence } = params;
+
+  const ltIssues = await checkTextWithLanguageTool(faultySentence, 3000);
+  const ltReport = formatLanguageToolIssuesForPrompt(ltIssues);
+
+  const prompt = `
+${PT_PT_SYSTEM_RULES}
+
+TASK:
+A learner clicked "Report mistake" on the following European Portuguese (PT-PT) example sentence in Step 2.
+Inspect the sentence carefully for ANY grammatical, verb/pronoun/possessive person-agreement (e.g. mixing "tu" with "seu/sua/você/lhe"), clitic placement (ênclise vs. próclise), preposition, diacritic, chunk-usage, or Brazilian Portuguese (PT-BR) mistake, and produce a 100% accurate, natural European Portuguese (PT-PT) replacement sentence.
+
+LOCAL CONTEXT ONLY:
+- Target PT-PT Chunk: "${chunkText}"
+- Chunk Meaning: "${explanationEn}"
+${usageNoteEn ? `- Usage Note: "${usageNoteEn}"` : ''}
+- Target CEFR Level: ${cefrLevel}
+- Reported Sentence: "${faultySentence}"
+- LanguageTool (pt-PT) Diagnostics:
+${ltReport}
+
+INSTRUCTIONS:
+1. First fill "grammaticalSubjectAndPerson" (e.g., "2nd person singular informal (tu)" or "1st person singular (eu)" or "3rd person singular formal") and verify strict agreement across all verbs, clitics, and possessives.
+2. Write "correctedSentence": a natural, 100% grammatically correct European Portuguese (PT-PT) sentence using "${chunkText}" (must fix the error and differ from the faulty form).
+3. Write "ruleSummary": one concise, clear English rule (1 sentence, plain text, no Markdown) summarizing the exact PT-PT mistake to avoid in future generations.
+
+Return ONLY valid JSON:
+{
+  "grammaticalSubjectAndPerson": "string",
+  "correctedSentence": "string",
+  "ruleSummary": "string"
+}
+`;
+
+  const data = await callGemini(settings, settings.textModel, {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json',
+    },
+  });
+
+  const parsed = parseJsonResponse<{
+    grammaticalSubjectAndPerson?: string;
+    correctedSentence?: string;
+    ruleSummary?: string;
+  }>(extractTextFromResponse(data));
+
+  const correctedSentence = String(parsed.correctedSentence || '').trim() || faultySentence;
+  const ruleSummary =
+    stripMarkdownFormatting(String(parsed.ruleSummary || '').trim()) ||
+    `Ensure strict European Portuguese (PT-PT) grammar and person/pronoun agreement when using "${chunkText}".`;
+
+  return {
+    correctedSentence,
+    ruleSummary,
+  };
 }
 
 /**

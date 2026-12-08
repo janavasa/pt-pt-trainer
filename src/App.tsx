@@ -29,6 +29,7 @@ import {
   readBrowserGrammarFile,
   saveUploadedGrammarSource,
 } from './utils/grammarSources';
+import { fetchSharedLearnedRules } from './services/supabaseRules';
 import { HeaderStepper } from './components/HeaderStepper';
 import { SettingsModal } from './components/SettingsModal';
 import { LearnedRulesModal } from './components/LearnedRulesModal';
@@ -44,6 +45,7 @@ export const App: React.FC = () => {
   const [customRules, setCustomRules] = useState<CustomExtractionRule[]>(() =>
     loadCustomExtractionRules()
   );
+  const [sharedRules, setSharedRules] = useState<CustomExtractionRule[]>([]);
   const [grammarSources, setGrammarSources] = useState<GrammarSourceFile[]>([]);
   const [isRefreshingSources, setIsRefreshingSources] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -61,7 +63,27 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     handleRefreshGrammarSources();
+    let cancelled = false;
+    fetchSharedLearnedRules(2500).then((remoteRules) => {
+      if (!cancelled && remoteRules.length > 0) {
+        setSharedRules(remoteRules);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  const effectiveRules = useMemo(() => {
+    const seen = new Set(customRules.map((r) => r.ruleText.trim().toLowerCase()));
+    const uniqueShared = sharedRules.filter((r) => {
+      const key = r.ruleText.trim().toLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return [...customRules, ...uniqueShared];
+  }, [customRules, sharedRules]);
 
   const handleUploadGrammarFiles = async (fileList: FileList) => {
     const files = Array.from(fileList);
@@ -272,6 +294,30 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleUpdateVariation = (
+    chunkId: string,
+    variationIndex: number,
+    correctedSentence: string
+  ) => {
+    setSession((prev) => {
+      const existing = prev.practiceByChunk[chunkId];
+      if (!existing) return prev;
+      const nextVariations = existing.variationsPt.map((v, idx) =>
+        idx === variationIndex ? correctedSentence : v
+      );
+      return {
+        ...prev,
+        practiceByChunk: {
+          ...prev.practiceByChunk,
+          [chunkId]: {
+            ...existing,
+            variationsPt: nextVariations,
+          },
+        },
+      };
+    });
+  };
+
   const handleChangeDraft = (chunkId: string, text: string) => {
     setSession((prev) => ({
       ...prev,
@@ -366,7 +412,7 @@ export const App: React.FC = () => {
         currentStep={session.currentStep}
         maxReachedStep={session.maxReachedStep}
         hasApiKey={Boolean(settings.apiKey.trim())}
-        learnedRulesCount={customRules.length}
+        learnedRulesCount={effectiveRules.length}
         grammarSources={grammarSources}
         isRefreshingSources={isRefreshingSources}
         onSelectStep={goToStep}
@@ -387,7 +433,7 @@ export const App: React.FC = () => {
             extractedChunks={session.extractedChunks}
             selectedChunkIds={session.selectedChunkIds}
             chunkChatsById={session.chunkChatsById}
-            customRules={customRules}
+            customRules={effectiveRules}
             grammarSources={grammarSources}
             onChangeCefr={handleChangeCefr}
             onChangeSourceText={(text) =>
@@ -411,8 +457,11 @@ export const App: React.FC = () => {
             selectedChunks={selectedChunks}
             practiceByChunk={session.practiceByChunk}
             draftsByChunk={session.draftsByChunk}
+            learnedRules={effectiveRules}
             onPracticeGenerated={handlePracticeGenerated}
             onUpdatePrompt={handleUpdatePrompt}
+            onUpdateVariation={handleUpdateVariation}
+            onReportMistake={handleAddCustomRule}
             onSampleAnswerGenerated={handleSampleAnswerGenerated}
             onChangeDraft={handleChangeDraft}
             onBack={() => goToStep(1)}
@@ -430,7 +479,7 @@ export const App: React.FC = () => {
             reviewedDraftsSnapshot={session.reviewedDraftsSnapshot}
             reviewedSentences={session.reviewedSentences}
             reviewChatsBySentenceId={session.reviewChatsBySentenceId}
-            customRules={customRules}
+            customRules={effectiveRules}
             grammarSources={grammarSources}
             selectedSentenceByChunk={session.selectedSentenceByChunk}
             onReviewCompleted={handleReviewCompleted}
@@ -481,7 +530,7 @@ export const App: React.FC = () => {
 
       {isLearnedRulesOpen && (
         <LearnedRulesModal
-          rules={customRules}
+          rules={effectiveRules}
           onAddRule={handleAddCustomRule}
           onUpdateRule={handleUpdateCustomRule}
           onDeleteRule={handleDeleteCustomRule}
