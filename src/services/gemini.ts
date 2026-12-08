@@ -10,7 +10,7 @@ import {
   ReviewedSentence,
   ShadowingItem,
 } from '../types';
-import { sanitizeMarkedHtml, stripMarkdownFormatting } from '../utils/sentences';
+import { renderShadowingMarkedHtml, stripMarkdownFormatting } from '../utils/sentences';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
@@ -284,42 +284,6 @@ async function callGemini(
   );
 }
 
-/**
- * Calls Gemini with Google Search grounding enabled, automatically falling back
- * to a standard call ONLY if the API/model rejects search grounding tools.
- */
-async function callGeminiWithSearchFallback(
-  settings: AppSettings,
-  model: string,
-  body: Record<string, unknown>
-): Promise<GeminiResponse> {
-  try {
-    return await callGemini(settings, model, {
-      ...body,
-      tools: [{ google_search: {} }],
-    });
-  } catch (err) {
-    if (
-      err instanceof GeminiApiError &&
-      (err.isTransient || err.isDailyQuota || err.status === 401 || err.status === 403)
-    ) {
-      throw err;
-    }
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    const isAuthOrQuota =
-      msg.includes('api key') ||
-      msg.includes('quota') ||
-      msg.includes('permission') ||
-      msg.includes('rate limit') ||
-      msg.includes('temporarily busy');
-    if (isAuthOrQuota) {
-      throw err;
-    }
-    // Graceful fallback without google_search tool
-    return callGemini(settings, model, body);
-  }
-}
-
 function extractTextFromResponse(data: GeminiResponse): string {
   const parts = data.candidates?.[0]?.content?.parts || [];
   const text = parts
@@ -440,7 +404,8 @@ For EACH chunk, provide:
 - "chunk": the concise reusable PT-PT chunk (exact natural PT-PT phrasing)
 - "originalSentence": the EXACT original sentence copied from the source text where this chunk appears
 - "explanationEn": a clear, simple, grammatically accurate explanation in natural English (1–2 sentences max)
-- "sample_answer": 1 natural, personal European Portuguese (PT-PT) sample sentence calibrated to CEFR level ${cefrLevel} showing how a learner can naturally use this chunk (100% accurate PT-PT diacritics, never PT-BR)
+- "journalingQuestions": an array of **4 distinct, varied personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to CEFR level ${cefrLevel}, using natural "tu" address (never PT-BR), each exploring a different everyday topic to inspire personal sentences with this chunk
+- "sample_answer": 1 natural, personal European Portuguese (PT-PT) sample sentence calibrated to CEFR level ${cefrLevel} directly answering the first question in "journalingQuestions" using this chunk (100% accurate PT-PT diacritics, never PT-BR)
 
 SOURCE TEXT:
 """
@@ -454,6 +419,7 @@ Return ONLY valid JSON matching this schema:
       "chunk": "string",
       "originalSentence": "string",
       "explanationEn": "string",
+      "journalingQuestions": ["string", "string", "string", "string"],
       "sample_answer": "string"
     }
   ]
@@ -473,6 +439,7 @@ Return ONLY valid JSON matching this schema:
       chunk: string;
       originalSentence: string;
       explanationEn: string;
+      journalingQuestions?: string[];
       sample_answer?: string;
     }>;
   }>(extractTextFromResponse(data));
@@ -481,18 +448,24 @@ Return ONLY valid JSON matching this schema:
     throw new Error('No PT-PT chunks could be extracted from that text. Try pasting a longer passage.');
   }
 
-  return parsed.chunks.slice(0, 6).map((item, index) => ({
-    id: `chunk-${Date.now()}-${index}`,
-    chunk: String(item.chunk || '').trim(),
-    originalSentence: String(item.originalSentence || '').trim(),
-    explanationEn: String(item.explanationEn || '').trim(),
-    sampleAnswerPt: item.sample_answer ? String(item.sample_answer).trim() : undefined,
-  }));
+  return parsed.chunks.slice(0, 6).map((item, index) => {
+    const questions = Array.isArray(item.journalingQuestions)
+      ? item.journalingQuestions.map((q) => String(q).trim()).filter(Boolean).slice(0, 4)
+      : [];
+    return {
+      id: `chunk-${Date.now()}-${index}`,
+      chunk: String(item.chunk || '').trim(),
+      originalSentence: String(item.originalSentence || '').trim(),
+      explanationEn: String(item.explanationEn || '').trim(),
+      journalingQuestions: questions.length > 0 ? questions : undefined,
+      sampleAnswerPt: item.sample_answer ? String(item.sample_answer).trim() : undefined,
+    };
+  });
 }
 
 /**
  * Step 1: Locate the exact matching source sentence and generate a PT-PT English explanation
- * for a learner-submitted custom chunk from the source text.
+ * + 4 pre-generated PT-PT journaling questions for a learner-submitted custom chunk.
  */
 export async function explainCustomChunk(
   settings: AppSettings,
@@ -524,14 +497,16 @@ INSTRUCTIONS:
    - Do NOT pair it with an unrelated sentence or invent a sentence. If the phrase genuinely does not appear anywhere in the source text, return "" for "originalSentence".
 2. Return "chunk" cleanly formatted in standard European Portuguese (PT-PT) preserving the learner's chosen phrase.
 3. Write "explanationEn": a clear, concise, grammatically accurate explanation in natural English (1–2 sentences) explaining what the chunk means and how it works grammatically in this exact PT-PT context.
-4. Write "sample_answer": 1 natural, personal European Portuguese (PT-PT) sample sentence calibrated to CEFR level ${cefrLevel} using this chunk (strictly PT-PT with accurate diacritics).
-5. STRICT GRAMMATICAL VERIFICATION: Never misclassify \`estar + adjective/participle\` (e.g. "Não estou atrasada") as \`estar a + infinitive\` (which strictly requires standalone "a" + infinitive ending in -ar/-er/-ir/-or). Verify the true part of speech and syntax.
+4. Write "journalingQuestions": an array of **4 distinct, varied personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to CEFR level ${cefrLevel}, using natural "tu" address, each offering a different personal angle to practice this chunk.
+5. Write "sample_answer": 1 natural, personal European Portuguese (PT-PT) sample sentence calibrated to CEFR level ${cefrLevel} answering the first question in "journalingQuestions" using this chunk (strictly PT-PT with accurate diacritics).
+6. STRICT GRAMMATICAL VERIFICATION: Never misclassify \`estar + adjective/participle\` (e.g. "Não estou atrasada") as \`estar a + infinitive\` (which strictly requires standalone "a" + infinitive ending in -ar/-er/-ir/-or). Verify the true part of speech and syntax.
 
 Return ONLY valid JSON matching this schema:
 {
   "chunk": "string",
   "originalSentence": "string",
   "explanationEn": "string",
+  "journalingQuestions": ["string", "string", "string", "string"],
   "sample_answer": "string"
 }
 `;
@@ -548,101 +523,61 @@ Return ONLY valid JSON matching this schema:
     chunk: string;
     originalSentence: string;
     explanationEn: string;
+    journalingQuestions?: string[];
     sample_answer?: string;
   }>(extractTextFromResponse(data));
+
+  const questions = Array.isArray(parsed.journalingQuestions)
+    ? parsed.journalingQuestions.map((q) => String(q).trim()).filter(Boolean).slice(0, 4)
+    : [];
 
   return {
     id: `chunk-custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     chunk: String(parsed.chunk || userChunk).trim(),
     originalSentence: String(parsed.originalSentence || '').trim(),
     explanationEn: String(parsed.explanationEn || '').trim(),
+    journalingQuestions: questions.length > 0 ? questions : undefined,
     sampleAnswerPt: parsed.sample_answer ? String(parsed.sample_answer).trim() : undefined,
     isCustom: true,
   };
 }
 
 /**
- * Step 1: Per-chunk inline Q&A micro-chat for clarifying PT-PT nuances, grammar, and usage,
- * grounded in local /grammar-sources/ + Google Search restricted to the 4 PT-PT authorities.
+ * Step 1: Lightweight per-chunk inline Q&A micro-chat (PHRASE Q&A).
+ * Sends ONLY the target chunk, source sentence, short card explanation, concise PT-PT rule,
+ * and up to the last 6 messages from this single card (no full source text).
  */
 export async function askAboutChunk(
   settings: AppSettings,
   params: {
-    sourceText: string;
     chunk: ExtractedChunk;
     cefrLevel: CefrLevel;
     history: ChunkChatMessage[];
     question: string;
-    customRules?: CustomExtractionRule[];
-    grammarSources?: GrammarSourceFile[];
   }
 ): Promise<string> {
-  const {
-    sourceText,
-    chunk,
-    cefrLevel,
-    history,
-    question,
-    customRules = [],
-    grammarSources = [],
-  } = params;
-
-  const groundingContext = buildGroundingContext(grammarSources, customRules);
-  const pdfParts = buildPdfInlineParts(grammarSources);
+  const { chunk, cefrLevel, history, question } = params;
+  const recentHistory = history.slice(-6);
 
   const systemText = `
 ${PT_PT_SYSTEM_RULES}
-${groundingContext}
 
-ROLE & CONTEXT:
-You are a concise, helpful European Portuguese (PT-PT) tutor inside an inline micro-chat attached to a specific extracted chunk in Step 1.
-
-TARGET PHRASE CONTEXT:
+ROLE & CARD CONTEXT:
+You are a concise European Portuguese (PT-PT) tutor answering a question inside a Phrase Q&A card.
 - Target PT-PT Chunk: "${chunk.chunk}"
-- Original Source Sentence: "${chunk.originalSentence || '(not quoted)'}"
-- English Explanation: "${chunk.explanationEn}"
-- Learner Target CEFR Level: ${cefrLevel} (calibrate your example sentences to ${cefrLevel}, but answer any grammar question accurately regardless of level)
+- Source Sentence: "${chunk.originalSentence || '(not provided)'}"
+- Card Explanation: "${chunk.explanationEn}"
+- Learner CEFR Level: ${cefrLevel}
 
-FULL SOURCE TEXT:
-"""
-${sourceText}
-"""
-
-RESPONSE GUIDELINES:
-1. Answer concisely and clearly in English — UNLESS the learner explicitly writes their question in Czech (in which case reply concisely in natural Czech).
-2. Focus strictly on European Portuguese (PT-PT) norms (never Brazilian Portuguese).
-3. Include 1–2 short, practical PT-PT examples when helpful to illustrate the nuance or contrast.
-4. Keep your answer compact and easy to scan inside a small inline chat panel (no long essays or unnecessary preambles).
-5. SOURCE ATTRIBUTION (REQUIRED): End your response on a new line with a brief, clean plain-text attribution noting which Priority 1 or Priority 2 source backs your explanation, e.g.:
-   Reference: Local Grammar Sources / PT-PT Canon
-   or: Reference: Local Grammar Sources / Infopédia (PT-PT)
-   or: Reference: Infopédia / Portal da Língua Portuguesa (PT-PT)
-6. PLAIN TEXT ONLY (STRICT): Respond in clean plain text ONLY. NEVER use Markdown formatting symbols such as **bold**, *italics*, __underline__, # headers, backticks, or bullet asterisks (*). Use standard quotation marks ("..."), natural paragraphs, simple dashes (- ) or numbered lines, and clean line breaks instead.
-`;
+RESPONSE RULES:
+1. Reply concisely in clear English — UNLESS the learner writes their question in Czech (then reply concisely in natural Czech).
+2. Strictly follow European Portuguese (PT-PT) grammar and vocabulary (never Brazilian Portuguese).
+3. Include 1–2 short PT-PT examples when helpful.
+4. PLAIN TEXT ONLY: Never use Markdown symbols (**, *, __, #, backticks).
+`.trim();
 
   const contents = [
-    ...(pdfParts.length > 0
-      ? [
-          {
-            role: 'user',
-            parts: [
-              ...pdfParts,
-              {
-                text: 'Local PT-PT grammar PDF source files attached above (Priority 1). Use them as primary authority when answering.',
-              },
-            ],
-          },
-          {
-            role: 'model',
-            parts: [
-              {
-                text: 'Understood. I will prioritize the attached local PT-PT grammar sources and cross-check with the four canonical PT-PT authorities.',
-              },
-            ],
-          },
-        ]
-      : []),
-    ...history.map((msg) => ({
+    ...recentHistory.map((msg) => ({
       role: msg.role === 'user' ? 'user' : 'model',
       parts: [{ text: msg.text }],
     })),
@@ -652,7 +587,7 @@ RESPONSE GUIDELINES:
     },
   ];
 
-  const data = await callGeminiWithSearchFallback(settings, settings.textModel, {
+  const data = await callGemini(settings, settings.textModel, {
     systemInstruction: {
       parts: [{ text: systemText }],
     },
@@ -666,8 +601,8 @@ RESPONSE GUIDELINES:
 }
 
 /**
- * Step 2: Generate practice card data (usage note, 2-3 PT-PT variations, 1 personal journaling question)
- * calibrated to the selected CEFR level for the 3 selected chunks.
+ * Step 2: Generate practice card data (usage note, 2-3 PT-PT variations, and 4 personal journaling
+ * questions if not already pre-generated in Step 1) calibrated to the selected CEFR level.
  */
 export async function generatePracticeCards(
   settings: AppSettings,
@@ -675,10 +610,12 @@ export async function generatePracticeCards(
   cefrLevel: CefrLevel
 ): Promise<Record<string, PracticeCardData>> {
   const chunkList = chunks
-    .map(
-      (c, i) =>
-        `${i + 1}. id="${c.id}" | chunk="${c.chunk}" | originalSentence="${c.originalSentence}" | explanation="${c.explanationEn}"`
-    )
+    .map((c, i) => {
+      const preQ = c.journalingQuestions?.[0] || '';
+      return `${i + 1}. id="${c.id}" | chunk="${c.chunk}" | originalSentence="${c.originalSentence}" | explanation="${c.explanationEn}"${
+        preQ ? ` | firstJournalingQuestion="${preQ}"` : ''
+      }`;
+    })
     .join('\n');
 
   const prompt = `
@@ -696,8 +633,8 @@ CEFR Calibration Guide for YOUR generated examples & prompts:
 For EACH chunk, generate:
 1. "usageNoteEn": A brief, practical usage note in English (1–2 sentences: how/when Portuguese speakers use it, any preposition/enclisis pattern to watch).
 2. "variationsPt": An array of **2 to 3 natural European Portuguese (PT-PT)** example sentences showing the chunk in realistic contexts calibrated to ${cefrLevel}. Strictly PT-PT (never PT-BR).
-3. "journalingPromptPt": **1 personal journaling question** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, using natural "tu" address, designed to inspire a personal answer using that chunk.
-4. "sample_answer": **1 natural personal sample answer** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, directly answering "journalingPromptPt" using the target chunk (kept hidden in the UI until the learner clicks "Need help? Show sample answer").
+3. "journalingQuestions": An array of **4 distinct personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, using natural "tu" address, each covering a different everyday angle. (If "firstJournalingQuestion" was provided in the input, keep it as item 1 and generate 3 additional distinct PT-PT questions.)
+4. "sample_answer": **1 natural personal sample answer** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, directly answering the first question in "journalingQuestions" using the target chunk.
 
 CHUNKS:
 ${chunkList}
@@ -709,7 +646,7 @@ Return ONLY valid JSON matching this schema:
       "chunkId": "string (exact id from input)",
       "usageNoteEn": "string",
       "variationsPt": ["string", "string", "string"],
-      "journalingPromptPt": "string",
+      "journalingQuestions": ["string", "string", "string", "string"],
       "sample_answer": "string"
     }
   ]
@@ -729,7 +666,8 @@ Return ONLY valid JSON matching this schema:
       chunkId: string;
       usageNoteEn: string;
       variationsPt: string[];
-      journalingPromptPt: string;
+      journalingQuestions?: string[];
+      journalingPromptPt?: string;
       sample_answer?: string;
     }>;
   }>(extractTextFromResponse(data));
@@ -738,13 +676,29 @@ Return ONLY valid JSON matching this schema:
   for (const chunk of chunks) {
     const match = parsed.cards?.find((c) => c.chunkId === chunk.id);
     if (match) {
-      const promptPt = String(match.journalingPromptPt || '').trim();
+      const preGenerated = (chunk.journalingQuestions || [])
+        .map((q) => q.trim())
+        .filter(Boolean);
+      const fromApi = Array.isArray(match.journalingQuestions)
+        ? match.journalingQuestions.map((q) => String(q).trim()).filter(Boolean)
+        : match.journalingPromptPt
+        ? [String(match.journalingPromptPt).trim()].filter(Boolean)
+        : [];
+
+      const pool = preGenerated.length >= 4 ? preGenerated.slice(0, 4) : fromApi.length > 0 ? fromApi.slice(0, 4) : preGenerated;
+      const firstPrompt = pool[0] || '';
+
       result[chunk.id] = {
         chunkId: chunk.id,
         usageNoteEn: String(match.usageNoteEn || '').trim(),
-        variationsPt: (match.variationsPt || []).map((v) => String(v).trim()).filter(Boolean).slice(0, 3),
-        journalingPromptPt: promptPt,
-        previousPromptsPt: promptPt ? [promptPt] : [],
+        variationsPt: (match.variationsPt || [])
+          .map((v) => String(v).trim())
+          .filter(Boolean)
+          .slice(0, 3),
+        journalingPromptPt: firstPrompt,
+        journalingQuestions: pool,
+        questionIndex: 0,
+        previousPromptsPt: firstPrompt ? [firstPrompt] : [],
         sampleAnswerPt:
           String(match.sample_answer || '').trim() || chunk.sampleAnswerPt || undefined,
       };
@@ -755,31 +709,44 @@ Return ONLY valid JSON matching this schema:
 }
 
 /**
- * Step 2: Generate an alternative personal PT-PT journaling question + pre-baked sample answer
- * in a single call (so clicking "Need help? Show sample answer" consumes 0 extra API calls).
+ * Step 2: Generate a fresh batch of 4 alternative personal PT-PT journaling questions
+ * once the learner has cycled through all 4 pre-generated questions in memory.
+ * Sends ONLY local chunk context (chunk, meaning/usage note, CEFR level, and used questions) —
+ * never the long Step 1 source text.
  */
-export async function generateNewJournalingQuestion(
+export async function generateJournalingQuestionsBatch(
   settings: AppSettings,
-  chunk: ExtractedChunk,
-  cefrLevel: CefrLevel,
-  previousPromptsPt: string[]
-): Promise<{ journalingPromptPt: string; sampleAnswerPt?: string }> {
-  const prevList = previousPromptsPt.map((p, i) => `${i + 1}. ${p}`).join('\n');
+  params: {
+    chunkText: string;
+    explanationEn: string;
+    usageNoteEn?: string;
+    cefrLevel: CefrLevel;
+    usedQuestions: string[];
+  }
+): Promise<{ questionsPt: string[]; firstSampleAnswerPt?: string }> {
+  const { chunkText, explanationEn, usageNoteEn, cefrLevel, usedQuestions } = params;
+  const prevList = usedQuestions.map((p, i) => `${i + 1}. ${p}`).join('\n');
 
   const prompt = `
 ${PT_PT_SYSTEM_RULES}
 
 TASK:
-Generate **1 fresh, alternative personal journaling question** in strictly European Portuguese (PT-PT) calibrated to CEFR level **${cefrLevel}**, designed to naturally elicit a personal response using the chunk: "${chunk.chunk}" (${chunk.explanationEn}), PLUS **1 matching PT-PT sample answer** ("sample_answer") calibrated to ${cefrLevel}.
+Generate **4 fresh, distinct personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to CEFR level **${cefrLevel}**, designed to naturally elicit personal responses using the target chunk below, PLUS **1 matching PT-PT sample answer** ("sample_answer") answering the FIRST of your 4 new questions.
+
+LOCAL CHUNK CONTEXT:
+- Target PT-PT Chunk: "${chunkText}"
+- Meaning / Explanation: "${explanationEn}"
+${usageNoteEn ? `- Usage Note: "${usageNoteEn}"` : ''}
+- Target CEFR Level: ${cefrLevel}
 
 Requirements:
-- Use natural PT-PT ("tu" form, never PT-BR).
-- Choose a noticeably different everyday angle/topic from these previous questions:
+- Use natural European Portuguese ("tu" address, accurate PT-PT diacritics, never PT-BR).
+- Make all 4 questions explore noticeably different everyday topics/angles from each other AND from these already-used questions:
 ${prevList || '(none)'}
 
 Return ONLY valid JSON:
 {
-  "journalingPromptPt": "string",
+  "journalingQuestions": ["string", "string", "string", "string"],
   "sample_answer": "string"
 }
 `;
@@ -793,12 +760,17 @@ Return ONLY valid JSON:
   });
 
   const parsed = parseJsonResponse<{
-    journalingPromptPt: string;
+    journalingQuestions?: string[];
     sample_answer?: string;
   }>(extractTextFromResponse(data));
+
+  const questionsPt = Array.isArray(parsed.journalingQuestions)
+    ? parsed.journalingQuestions.map((q) => String(q).trim()).filter(Boolean).slice(0, 4)
+    : [];
+
   return {
-    journalingPromptPt: String(parsed.journalingPromptPt || '').trim(),
-    sampleAnswerPt: parsed.sample_answer ? String(parsed.sample_answer).trim() : undefined,
+    questionsPt,
+    firstSampleAnswerPt: parsed.sample_answer ? String(parsed.sample_answer).trim() : undefined,
   };
 }
 
@@ -903,14 +875,16 @@ CRITICAL PEDAGOGICAL RULES (FOLLOW STRICTLY):
 2. **Allow Intentional Advanced Grammar (VERY IMPORTANT):**
    - The learner's selected CEFR level (${cefrLevel}) applies ONLY to AI-generated examples and prompts — NEVER as a restriction on the learner!
    - If the learner correctly uses more advanced grammar than ${cefrLevel} (e.g., pretérito perfeito, pretérito imperfeito, future, conditional, subjunctive, complex clauses, or advanced vocabulary), DO NOT flag it as an error and DO NOT ask them to simplify it to present tense. Mark it "ok"!
-3. **STRICT Socratic / Minimal-Hint Feedback (English ONLY — NEVER Reveal the Answer):**
+3. **STRICT Socratic / Complete All-Errors-At-Once Feedback (English ONLY — NEVER Reveal the Answer):**
+   - **IDENTIFY ALL ERRORS IN THE SENTENCE AT ONCE (CRITICAL):** Scan the ENTIRE sentence from beginning to end before writing "clarificationQuestionEn". If a sentence contains **multiple issues** (e.g., two missing diacritics, OR a missing accent + a wrong preposition + a PT-BR gerund/clitic error), you MUST point out **ALL of those errors together in this single "clarificationQuestionEn"** so the learner can fix everything in one pass without discovering remaining errors across 2 or 3 extra rounds!
    - When flagging a sentence ("needs_clarification"), **NEVER give away, write out, or reveal the exact corrected Portuguese word, spelling, accented form, or corrected phrase** in your feedback!
-   - Instead, write ONE short, minimal Socratic hint in clean plain-text English (no Markdown symbols like ** or *) pointing out ONLY:
+   - Instead, write a concise, complete Socratic hint in clean plain-text English (no Markdown symbols like ** or *) pointing out for **every error in the sentence**:
      • What type of error occurred (e.g., missing diacritic/tilde, verb conjugation, preposition choice, gender agreement, PT-PT ongoing-action structure, clitic placement), AND
      • Roughly where in the sentence to look.
    - End every "clarificationQuestionEn" with a brief plain-text source attribution, e.g.:
-     "Check the missing Portuguese diacritic (tilde) on the first word. (Reference: Local Grammar Sources / Portal da Língua Portuguesa)"
+     "1) Check the missing Portuguese diacritic (tilde) on the negation word; 2) check the preposition after the verb. (Reference: Local Grammar Sources / Portal da Língua Portuguesa)"
    - FORBIDDEN (NEVER DO THIS):
+     • Do NOT hide a second or third error for a later round — mention all issues in the sentence right away!
      • Do NOT write: "Change 'nao' to 'não'."
      • Do NOT write: "It should be 'estou a falar' instead of 'estou falando'."
      • Do NOT include the corrected Portuguese word anywhere in "clarificationQuestionEn".
@@ -1014,8 +988,8 @@ RULES:
 2. Check strictly for Portuguese diacritics (~, ´, ^, \`, ç) as well as PT-PT norms and clarity. Do NOT mark "resolved": true if a missing/wrong Portuguese diacritic (e.g., "nao" instead of "não") is still unfixed in "learnerRevisionOrReply".
 3. If "learnerRevisionOrReply" is a revised PT-PT sentence that is now clear, uses proper diacritics, and is valid PT-PT (even with minor stylistic imperfections), set "resolved": true, set "updatedSentence" to that revised PT-PT sentence, and write a brief, encouraging plain-text English confirmation in "feedbackEn".
 4. If the learner clarified their intended meaning in English and their sentence actually makes sense in PT-PT (with correct diacritics), set "resolved": true, keep "updatedSentence" as their PT-PT sentence, and confirm in English.
-5. If an error or missing diacritic still remains:
-   - If "priorUserAttempts" is 0 (their FIRST revision attempt), stay Socratic: set "resolved": false, keep "updatedSentence" as their latest PT-PT attempt, and give ONE focused minimal hint in clean plain-text English WITHOUT revealing the exact corrected word yet, ending with a brief source note like "(Reference: Local Grammar Sources / Infopédia PT-PT)".
+5. If any error(s) or missing diacritic(s) still remain:
+   - If "priorUserAttempts" is 0 (their FIRST revision attempt), stay Socratic: set "resolved": false, keep "updatedSentence" as their latest PT-PT attempt, and point out **ALL remaining errors in that sentence at once** in clean plain-text English WITHOUT revealing the exact corrected words yet, ending with a brief source note like "(Reference: Local Grammar Sources / Infopédia PT-PT)".
    - If "priorUserAttempts" >= 1 (2nd+ attempt) or they explicitly asked for the correction, you may provide the natural PT-PT phrasing as "updatedSentence" and set "resolved": true with a brief plain-text English explanation plus "(Reference: ...)".
 6. PLAIN TEXT ONLY in "feedbackEn" (no Markdown **, *, __, or #).
 
@@ -1150,86 +1124,41 @@ Return ONLY valid JSON:
 }
 
 /**
- * Step 3: Per-sentence inline Q&A micro-chat on flagged sentences so the learner can ask
- * why a correction was requested or discuss alternative PT-PT phrasings, grounded in
- * local /grammar-sources/ and Google Search restricted to the 4 PT-PT authorities.
+ * Step 3: Lightweight per-sentence inline Q&A micro-chat (CORRECTION Q&A).
+ * Sends ONLY the target chunk, learner's sentence, generated Tutor Hint, concise PT-PT rule,
+ * and up to the last 6 messages from this specific chat window (no Step 1 source text or other sentences).
  */
 export async function askAboutCorrection(
   settings: AppSettings,
   params: {
-    chunk: ExtractedChunk;
-    sentence: ReviewedSentence;
-    cefrLevel: CefrLevel;
+    chunkText: string;
+    userSentence: string;
+    tutorHint: string;
     history: ChunkChatMessage[];
     question: string;
-    customRules?: CustomExtractionRule[];
-    grammarSources?: GrammarSourceFile[];
   }
 ): Promise<string> {
-  const {
-    chunk,
-    sentence,
-    cefrLevel,
-    history,
-    question,
-    customRules = [],
-    grammarSources = [],
-  } = params;
-  const groundingContext = buildGroundingContext(grammarSources, customRules);
-  const pdfParts = buildPdfInlineParts(grammarSources);
-  const initialHint =
-    sentence.history.find((m) => m.role === 'ai')?.text ||
-    sentence.clarificationQuestionEn ||
-    '(flagged for clarification)';
+  const { chunkText, userSentence, tutorHint, history, question } = params;
+  const recentHistory = history.slice(-6);
 
   const systemText = `
 ${PT_PT_SYSTEM_RULES}
-${groundingContext}
 
-ROLE & CONTEXT:
-You are a concise, Socratic European Portuguese (PT-PT) tutor inside an inline micro-chat attached to a flagged learner sentence in Step 3 (Review).
+ROLE & CORRECTION CONTEXT:
+You are a concise, Socratic European Portuguese (PT-PT) tutor helping a learner understand a flagged sentence in Step 3.
+- Target PT-PT Chunk: "${chunkText}"
+- Learner's Sentence: "${userSentence}"
+- Tutor Hint: "${tutorHint}"
 
-FLAGGED SENTENCE CONTEXT:
-- Target PT-PT Chunk: "${chunk.chunk}" (${chunk.explanationEn})
-- Learner's Original Sentence: "${sentence.originalText}"
-- Learner's Current Version: "${sentence.currentText}"
-- Initial Socratic Hint / Feedback: "${initialHint}"
-- Selected CEFR Level: ${cefrLevel} (Remember: CEFR level only guides AI examples — NEVER penalize or ask to simplify intentional advanced grammar used correctly by the learner.)
-
-RESPONSE GUIDELINES:
-1. Maintain the Socratic / Minimal-Hint rule: when explaining WHY the sentence was flagged, clearly explain the underlying European Portuguese (PT-PT) grammar rule, diacritic rule, or nuance WITHOUT immediately handing over the complete rewritten sentence — unless the learner explicitly asks for a specific comparison or asks whether a specific alternative wording works.
-2. Answer concisely and clearly in English by default — OR in natural Czech if the learner writes their question in Czech.
-3. Stay strictly loyal to European Portuguese (PT-PT) norms (never Brazilian Portuguese).
-4. SOURCE ATTRIBUTION (REQUIRED): End your response on a new line with a brief, clean plain-text attribution stating which Priority 1 or Priority 2 source backs the rule, e.g.:
-   Reference: Local Grammar Sources / PT-PT Canon
-   or: Reference: Local Grammar Sources / Infopédia (PT-PT)
-   or: Reference: Infopédia / Portal da Língua Portuguesa (PT-PT)
-5. PLAIN TEXT ONLY (STRICT): Respond in clean plain text ONLY. NEVER use Markdown formatting symbols such as **bold**, *italics*, __underline__, # headers, backticks, or bullet asterisks (*). Use standard quotation marks ("..."), natural paragraphs, simple dashes (- ) or numbered lines, and clean line breaks instead.
-`;
+RESPONSE RULES:
+1. Explain the underlying European Portuguese (PT-PT) grammar, diacritic, or usage rule clearly and Socratically without handing over the full rewritten sentence immediately — unless the learner explicitly asks to verify a specific alternative wording.
+2. Reply concisely in English by default — OR in natural Czech if the learner writes their question in Czech.
+3. Strictly follow European Portuguese (PT-PT) norms (never Brazilian Portuguese). Do NOT penalize valid advanced tenses or grammar.
+4. PLAIN TEXT ONLY: Never use Markdown symbols (**, *, __, #, backticks).
+`.trim();
 
   const contents = [
-    ...(pdfParts.length > 0
-      ? [
-          {
-            role: 'user',
-            parts: [
-              ...pdfParts,
-              {
-                text: 'Local PT-PT grammar PDF source files attached above (Priority 1). Use them as primary authority when explaining PT-PT rules.',
-              },
-            ],
-          },
-          {
-            role: 'model',
-            parts: [
-              {
-                text: 'Understood. I will prioritize the attached local PT-PT grammar sources and verify against the four canonical PT-PT authorities.',
-              },
-            ],
-          },
-        ]
-      : []),
-    ...history.map((msg) => ({
+    ...recentHistory.map((msg) => ({
       role: msg.role === 'user' ? 'user' : 'model',
       parts: [{ text: msg.text }],
     })),
@@ -1239,7 +1168,7 @@ RESPONSE GUIDELINES:
     },
   ];
 
-  const data = await callGeminiWithSearchFallback(settings, settings.textModel, {
+  const data = await callGemini(settings, settings.textModel, {
     systemInstruction: {
       parts: [{ text: systemText }],
     },
@@ -1253,7 +1182,8 @@ RESPONSE GUIDELINES:
 }
 
 /**
- * Step 4: Generate Clean Shadowing Guide (underlined stressed syllables + / pauses + Lisbon PT-PT IPA).
+ * Step 4: Generate Clean Shadowing Guide ([[syllable]] stressed syllables + / pauses + Lisbon PT-PT IPA
+ * strictly anchored to https://european-portuguese.info/ phonological rules).
  */
 export async function generateShadowingGuides(
   settings: AppSettings,
@@ -1270,19 +1200,33 @@ export async function generateShadowingGuides(
   const prompt = `
 ${PT_PT_SYSTEM_RULES}
 
+EUROPEAN PORTUGUESE (LISBON STANDARD) PHONETIC & IPA RULES (ANCHORED TO https://european-portuguese.info/):
+1. STRICT UNSTRESSED VOWEL REDUCTION (NEVER use open Brazilian [a], [e], [o] in unstressed positions):
+   - Unstressed "o" (and unstressed "u") -> [u] (e.g., "como" -> /ˈkomu/, "bonito" -> /buˈnitu/, "o" -> /u/).
+   - Unstressed "e" -> [ɨ] or elided/dropped at word end in natural Lisbon speech (e.g., "pequeno" -> /pɨˈkenu/, "de" -> /dɨ/, "que" -> /kɨ/, "tarde" -> /ˈtaɾdɨ/; initial "es-/en-" as in "estou" -> /ʃˈto/ or /ɨʃˈto/).
+   - Unstressed "a" -> [ɐ] (e.g., "casa" -> /ˈkazɐ/, "falar" -> /fɐˈlaɾ/, "para" -> /pɐˈɾɐ/ or /ˈpɐɾɐ/).
+2. CODA SIBILANTS ("s" / "z" AT SYLLABLE OR WORD END) & CROSS-WORD SANDHI:
+   - Before a VOICELESS consonant (p, t, k, f, s, ʃ) or before a PAUSE (| or end of sentence) -> [ʃ] (e.g., "três pastas" -> /ˈtɾeʃ ˈpaʃtɐʃ/).
+   - Before a VOICED consonant (b, d, g, v, z, ʒ, m, n, l, ʎ, ɾ, ʀ) -> [ʒ] (e.g., "os dias" -> /uʒ ˈdiɐʃ/, "mesmo" -> /ˈmeʒmu/).
+   - Intervocalic single "s"/"z" OR word-final "s"/"z" linked directly to a following word-initial VOWEL (within the same thought group without a pause) -> [z] (e.g., "os amigos" -> /uz ɐˈmiguʃ/).
+3. NASALS, PALATALS, LIQUIDS & PRIMARY STRESS:
+   - Nasal diphthongs: "-ão" -> [ɐ̃w̃] (e.g., "não" -> /nɐ̃w̃/ or /ˈnɐ̃w̃/, "coração" -> /kuɾɐˈsɐ̃w̃/); word-final "-em" / "-ens" -> [ɐ̃j̃] / [ɐ̃j̃ʃ] (e.g., "bem" -> /ˈbɐ̃j̃/, "também" -> /tɐ̃ˈbɐ̃j̃/, "viagens" -> /viˈaʒɐ̃j̃ʃ/); "-ões" -> [õj̃ʃ].
+   - Palatals: "lh" -> [ʎ] (e.g., "trabalho" -> /tɾɐˈbaʎu/), "nh" -> [ɲ] (e.g., "amanhã" -> /ɐmɐˈɲɐ̃/).
+   - Rhotics & lateral: single intervocalic/coda "r" -> [ɾ], initial "r" / "rr" -> [ʀ], syllable-final dark "l" -> [ɫ].
+   - Primary word stress: place "ˈ" IMMEDIATELY BEFORE the stressed syllable of every stressed word (e.g., /liʒˈboɐ/, /pẽˈsaɾ/). Mark thought-group pauses in IPA with " | " matching the " / " pauses in the text.
+
 TASK:
 Create a clean, distraction-free European Portuguese (Lisbon standard PT-PT) Shadowing Guide for each of the following 3 personal sentences.
 
 For EACH sentence, produce ONLY:
-1. "markedHtml":
-   - Keep the EXACT wording and standard capitalization of the original sentence (**NEVER use ALL CAPS**).
-   - Mark the primary stressed syllable of each stressed content word using HTML underline tags: <u>...</u> (e.g., "Eu es<u>tou</u> a pen<u>sar</u> / em <u>ir</u> a Lis<u>bo</u>a / ama<u>nhã</u>.").
-   - Mark natural thought-group pauses using " / " (spaced forward slash) where a native Lisbon speaker naturally pauses for rhythm/breath.
-   - Do NOT add any extra tags other than <u> and </u>.
+1. "markedSentence":
+   - Keep the EXACT wording, punctuation (commas, periods, question marks), and standard capitalization of the original sentence (**NEVER use ALL CAPS**).
+   - Wrap the **primary stressed syllable** of EVERY stressed content word in double square brackets: \`[[syllable]]\` (for example: "Eu es[[tou]] a pen[[sar]] / em [[ir]] a Lis[[bo]]a, / mas a[[in]]da não [[sei]] / a que [[ho]]ras.").
+   - CRITICAL FOR LONG OR MULTI-CLAUSE SENTENCES: Even when a sentence has commas and 3–5 " / " pause groups, you MUST put \`[[...]]\` around the stressed syllable of EVERY stressed word in EVERY clause from start to finish — NEVER leave any clause without \`[[...]]\` markers!
+   - Mark natural thought-group pauses using " / " (spaced forward slash).
+   - Do NOT use HTML tags or Markdown asterisks — use ONLY \`[[...]]\` and \` / \`.
 2. "ipa":
-   - Accurate European Portuguese (Lisbon standard) narrow/phonemic IPA transcription enclosed in /.../ (e.g., "/ew ʃˈto ɐ pẽˈsaɾ | ɐ̃j ˈiɾ ɐ liʒˈboɐ | ɐmɐˈɲɐ̃/").
-   - Include primary stress marks (ˈ) before stressed syllables.
-   - Strictly reflect authentic European Portuguese (Lisbon) phonology (unstressed vowel reduction [ɐ, ɨ, u], coda sibilants [ʃ, ʒ], dark/velarized [ɫ], European nasal diphthongs, etc. — NEVER Brazilian pronunciation).
+   - Accurate European Portuguese (Lisbon standard) IPA transcription enclosed in /.../ strictly following the european-portuguese.info rules above (e.g., "/ew ʃˈto ɐ pẽˈsaɾ | ɐ̃j̃ ˈiɾ ɐ liʒˈboɐ | mɐʒ ɐˈĩdɐ nɐ̃w̃ ˈsɐj | ɐ kɨ ˈɔɾɐʃ/").
 
 Do NOT include any phonetic theory, tips, or explanations.
 
@@ -1295,7 +1239,7 @@ Return ONLY valid JSON:
     {
       "chunkId": "string",
       "sentenceId": "string",
-      "markedHtml": "string",
+      "markedSentence": "string",
       "ipa": "string"
     }
   ]
@@ -1312,22 +1256,26 @@ Return ONLY valid JSON:
 
   const parsed = parseJsonResponse<{
     guides: Array<{
-      chunkId: string;
-      sentenceId: string;
-      markedHtml: string;
-      ipa: string;
+      chunkId?: string;
+      sentenceId?: string;
+      markedSentence?: string;
+      markedHtml?: string;
+      ipa?: string;
     }>;
   }>(extractTextFromResponse(data));
 
-  return selections.map((sel) => {
-    const found = parsed.guides?.find((g) => g.sentenceId === sel.sentenceId || g.chunkId === sel.chunkId);
-    const rawMarked = found?.markedHtml?.trim() || sel.sentence;
+  return selections.map((sel, idx) => {
+    const found =
+      parsed.guides?.find((g) => g.sentenceId === sel.sentenceId || g.chunkId === sel.chunkId) ||
+      parsed.guides?.[idx];
+    const ipa = (found?.ipa || '').trim() || '/.../';
+    const rawMarked = (found?.markedSentence || found?.markedHtml || '').trim() || sel.sentence;
     return {
       chunkId: sel.chunkId,
       sentenceId: sel.sentenceId,
       plainSentence: sel.sentence,
-      markedHtml: sanitizeMarkedHtml(rawMarked),
-      ipa: (found?.ipa || '').trim() || '/.../',
+      markedHtml: renderShadowingMarkedHtml(rawMarked, ipa),
+      ipa,
     };
   });
 }

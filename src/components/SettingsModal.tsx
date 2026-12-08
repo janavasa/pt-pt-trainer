@@ -34,7 +34,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     e.preventDefault();
     onSave({
       apiKey: apiKey.trim(),
-      textModel: textModel.trim() || 'gemini-2.5-flash',
+      textModel: textModel.trim() || 'gemini-3.5-flash-lite',
       ttsModel: ttsModel.trim() || 'gemini-2.5-flash-preview-tts',
       ttsVoice: ttsVoice || 'Kore',
     });
@@ -110,7 +110,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               value={textModel}
               onChange={(e) => setTextModel(e.target.value)}
             />
-            <p className="field-hint">Recommended: <code>gemini-2.5-flash</code></p>
+            <p className="field-hint">Recommended: <code>gemini-3.5-flash-lite</code></p>
           </div>
 
           <div className="form-group">

@@ -224,21 +224,31 @@ export const App: React.FC = () => {
 
   const handleUpdatePrompt = (
     chunkId: string,
-    newPrompt: string,
-    sampleAnswerPt?: string
+    update: {
+      journalingPromptPt: string;
+      journalingQuestions: string[];
+      questionIndex: number;
+      sampleAnswerPt?: string;
+    }
   ) => {
     setSession((prev) => {
       const existing = prev.practiceByChunk[chunkId];
       if (!existing) return prev;
+      const prevUsed = existing.previousPromptsPt || [];
+      const nextUsed = prevUsed.includes(update.journalingPromptPt)
+        ? prevUsed
+        : [...prevUsed, update.journalingPromptPt];
       return {
         ...prev,
         practiceByChunk: {
           ...prev.practiceByChunk,
           [chunkId]: {
             ...existing,
-            journalingPromptPt: newPrompt,
-            previousPromptsPt: [...existing.previousPromptsPt, newPrompt],
-            sampleAnswerPt,
+            journalingPromptPt: update.journalingPromptPt,
+            journalingQuestions: update.journalingQuestions,
+            questionIndex: update.questionIndex,
+            previousPromptsPt: nextUsed,
+            sampleAnswerPt: update.sampleAnswerPt,
           },
         },
       };

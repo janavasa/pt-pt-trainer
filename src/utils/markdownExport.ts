@@ -1,5 +1,5 @@
 import { SessionState } from '../types';
-import { sanitizeMarkedHtml } from './sentences';
+import { renderShadowingMarkedHtml } from './sentences';
 
 export function buildObsidianMarkdown(session: SessionState): string {
   const today = new Date().toISOString().slice(0, 10);
@@ -68,7 +68,7 @@ export function buildObsidianMarkdown(session: SessionState): string {
     lines.push('### Shadowing Guide');
     lines.push('');
     if (shadowing) {
-      const cleanMarked = sanitizeMarkedHtml(shadowing.markedHtml);
+      const cleanMarked = renderShadowingMarkedHtml(shadowing.markedHtml, shadowing.ipa);
       lines.push(`- **Marked Sentence:** ${cleanMarked}`);
       lines.push(`- **IPA (Lisbon PT-PT):** \`${shadowing.ipa}\``);
     } else {

@@ -1672,11 +1672,30 @@ select {
 }
 
 .shadowing-marked u {
+  color: var(--accent-primary);
   text-decoration: underline;
   text-decoration-color: var(--accent-primary);
   text-decoration-thickness: 2.5px;
   text-underline-offset: 4px;
+  font-weight: 700;
+}
+
+.ipa-reference-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent-primary);
+  font-size: 13.5px;
   font-weight: 600;
+  text-decoration: none;
+  border-bottom: 1px dashed var(--accent-primary-border);
+  transition: color 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+
+.ipa-reference-link:hover {
+  color: var(--accent-primary-hover);
+  border-bottom-color: var(--accent-primary);
 }
 
 .shadowing-ipa {

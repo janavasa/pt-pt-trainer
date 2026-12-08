@@ -17,7 +17,7 @@ import {
   PracticeCardData,
 } from '../types';
 import {
-  generateNewJournalingQuestion,
+  generateJournalingQuestionsBatch,
   generatePracticeCards,
   generateSampleAnswer,
 } from '../services/gemini';
@@ -31,7 +31,15 @@ interface Step2PracticeProps {
   practiceByChunk: Record<string, PracticeCardData>;
   draftsByChunk: Record<string, string>;
   onPracticeGenerated: (cards: Record<string, PracticeCardData>) => void;
-  onUpdatePrompt: (chunkId: string, newPrompt: string, sampleAnswerPt?: string) => void;
+  onUpdatePrompt: (
+    chunkId: string,
+    update: {
+      journalingPromptPt: string;
+      journalingQuestions: string[];
+      questionIndex: number;
+      sampleAnswerPt?: string;
+    }
+  ) => void;
   onSampleAnswerGenerated: (chunkId: string, sampleAnswerPt: string) => void;
   onChangeDraft: (chunkId: string, text: string) => void;
   onBack: () => void;
@@ -122,6 +130,37 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
   }, [selectedChunks.map((c) => c.id).join(','), cefrLevel, settings.apiKey]);
 
   const handleRefreshQuestion = async (chunk: ExtractedChunk) => {
+    const current = practiceByChunk[chunk.id];
+    const existingPool =
+      current?.journalingQuestions && current.journalingQuestions.length > 0
+        ? current.journalingQuestions
+        : chunk.journalingQuestions && chunk.journalingQuestions.length > 0
+        ? chunk.journalingQuestions
+        : current?.journalingPromptPt
+        ? [current.journalingPromptPt]
+        : [];
+
+    const currentIdx =
+      typeof current?.questionIndex === 'number'
+        ? current.questionIndex
+        : Math.max(0, existingPool.indexOf(current?.journalingPromptPt || ''));
+
+    // 1. Cycle through the 4 pre-generated PT-PT questions in memory first (0 API calls)
+    if (currentIdx + 1 < existingPool.length) {
+      const nextIdx = currentIdx + 1;
+      const nextPrompt = existingPool[nextIdx];
+      setError(null);
+      onUpdatePrompt(chunk.id, {
+        journalingPromptPt: nextPrompt,
+        journalingQuestions: existingPool,
+        questionIndex: nextIdx,
+        sampleAnswerPt: undefined,
+      });
+      setVisibleSampleByChunk((prev) => ({ ...prev, [chunk.id]: false }));
+      return;
+    }
+
+    // 2. All pre-generated questions exhausted -> fetch a fresh batch of 4 questions using ONLY local chunk context
     if (!settings.apiKey.trim()) {
       onOpenSettings();
       return;
@@ -129,24 +168,29 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
     setError(null);
     setRefreshingChunkId(chunk.id);
     try {
-      const current = practiceByChunk[chunk.id];
-      const prevPrompts = current?.previousPromptsPt || [];
-      const fresh = await generateNewJournalingQuestion(
-        settings,
-        chunk,
-        cefrLevel,
-        prevPrompts
+      const usedQuestions = Array.from(
+        new Set([...existingPool, ...(current?.previousPromptsPt || [])])
       );
-      if (fresh.journalingPromptPt) {
-        onUpdatePrompt(
-          chunk.id,
-          fresh.journalingPromptPt,
-          fresh.sampleAnswerPt || chunk.sampleAnswerPt
-        );
+      const freshBatch = await generateJournalingQuestionsBatch(settings, {
+        chunkText: chunk.chunk,
+        explanationEn: chunk.explanationEn,
+        usageNoteEn: current?.usageNoteEn,
+        cefrLevel,
+        usedQuestions,
+      });
+      if (freshBatch.questionsPt.length > 0) {
+        const nextPool = [...existingPool, ...freshBatch.questionsPt];
+        const nextIdx = existingPool.length;
+        onUpdatePrompt(chunk.id, {
+          journalingPromptPt: nextPool[nextIdx],
+          journalingQuestions: nextPool,
+          questionIndex: nextIdx,
+          sampleAnswerPt: freshBatch.firstSampleAnswerPt,
+        });
         setVisibleSampleByChunk((prev) => ({ ...prev, [chunk.id]: false }));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not generate a new question.');
+      setError(err instanceof Error ? err.message : 'Could not generate new questions.');
     } finally {
       setRefreshingChunkId(null);
     }
@@ -154,7 +198,7 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
 
   const handleToggleSampleAnswer = async (chunk: ExtractedChunk) => {
     const card = practiceByChunk[chunk.id];
-    const preloadedSample = card?.sampleAnswerPt || chunk.sampleAnswerPt;
+    const preloadedSample = card ? card.sampleAnswerPt : chunk.sampleAnswerPt;
 
     // Zero-extra-API-call reveal when pre-generated in Step 1 or Step 2!
     if (preloadedSample) {
@@ -245,7 +289,7 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
           const draft = draftsByChunk[chunk.id] || '';
           const parsedCount = parseLearnerSentences(draft).length;
           const isChunkReady = parsedCount >= MIN_SENTENCES_PER_CHUNK;
-          const resolvedSampleAnswer = card?.sampleAnswerPt || chunk.sampleAnswerPt;
+          const resolvedSampleAnswer = card ? card.sampleAnswerPt : chunk.sampleAnswerPt;
 
           return (
             <article key={chunk.id} className="practice-card">

@@ -156,15 +156,19 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
   const [openChatBySentence, setOpenChatBySentence] = useState<Record<string, boolean>>({});
   const [chatDraftsBySentence, setChatDraftsBySentence] = useState<Record<string, string>>({});
   const [sendingChatBySentence, setSendingChatBySentence] = useState<Record<string, boolean>>({});
+  const [cooldownBySentence, setCooldownBySentence] = useState<Record<string, boolean>>({});
   const [chatErrorBySentence, setChatErrorBySentence] = useState<Record<string, string | null>>({});
   const [speakingSentenceId, setSpeakingSentenceId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const chatScrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const lastAutoAttemptKeyRef = useRef<string | null>(null);
+  const lastChatSentAtRef = useRef<Record<string, number>>({});
+  const cooldownTimersRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     return () => {
       stopPtPtWebSpeech();
+      Object.values(cooldownTimersRef.current).forEach((timerId) => window.clearTimeout(timerId));
     };
   }, []);
 
@@ -493,7 +497,15 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
     sentence: ReviewedSentence
   ) => {
     const question = (chatDraftsBySentence[sentence.id] || '').trim();
-    if (!question || sendingChatBySentence[sentence.id]) return;
+    const now = Date.now();
+    if (
+      !question ||
+      sendingChatBySentence[sentence.id] ||
+      cooldownBySentence[sentence.id] ||
+      now - (lastChatSentAtRef.current[sentence.id] || 0) < 3000
+    ) {
+      return;
+    }
 
     if (!settings.apiKey.trim()) {
       setChatErrorBySentence((prev) => ({
@@ -503,6 +515,16 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
       onOpenSettings();
       return;
     }
+
+    lastChatSentAtRef.current[sentence.id] = now;
+    setCooldownBySentence((prev) => ({ ...prev, [sentence.id]: true }));
+    if (cooldownTimersRef.current[sentence.id]) {
+      window.clearTimeout(cooldownTimersRef.current[sentence.id]);
+    }
+    cooldownTimersRef.current[sentence.id] = window.setTimeout(() => {
+      setCooldownBySentence((prev) => ({ ...prev, [sentence.id]: false }));
+      delete cooldownTimersRef.current[sentence.id];
+    }, 3000);
 
     const existingHistory = safeReviewChats[sentence.id] || [];
     const withUserMsg: ChunkChatMessage[] = [
@@ -516,15 +538,19 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
     setSendingChatBySentence((prev) => ({ ...prev, [sentence.id]: true }));
     scrollChatToBottom(sentence.id);
 
+    const historyItems = Array.isArray(sentence.history) ? sentence.history : [];
+    const latestTutorHint =
+      [...historyItems].reverse().find((m) => m.role === 'ai')?.text ||
+      sentence.clarificationQuestionEn ||
+      '(flagged for revision)';
+
     try {
       const answer = await askAboutCorrection(settings, {
-        chunk,
-        sentence,
-        cefrLevel,
+        chunkText: chunk.chunk,
+        userSentence: (replyDrafts[sentence.id] ?? sentence.currentText).trim() || sentence.currentText,
+        tutorHint: latestTutorHint,
         history: existingHistory,
         question,
-        customRules,
-        grammarSources,
       });
       onUpdateReviewChat(sentence.id, [
         ...withUserMsg,
@@ -578,11 +604,19 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={handleCheckAllSentences}
-            title="Run a single batch check on all sentences"
+            onClick={flaggedCount > 0 && pendingCount === 0 ? handleRecheckFlaggedBatch : handleCheckAllSentences}
+            title={
+              flaggedCount > 0 && pendingCount === 0
+                ? 'Re-check only the sentences marked Needs Revision in 1 batch call'
+                : 'Run a single batch check on all sentences'
+            }
           >
             <RefreshCw size={14} />
-            {pendingCount > 0 ? 'Retry Batch Review' : 'Check All Again (1 Call)'}
+            {pendingCount > 0
+              ? 'Retry Batch Review'
+              : flaggedCount > 0
+              ? `Re-check Needs Revision (${flaggedCount})`
+              : 'Check All Again (1 Call)'}
           </button>
         )}
       </div>
@@ -676,6 +710,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                   const isChatOpen = Boolean(openChatBySentence[sentence.id]);
                   const chatMessages = safeReviewChats[sentence.id] || [];
                   const isSendingChat = Boolean(sendingChatBySentence[sentence.id]);
+                  const isChatCooldown = Boolean(cooldownBySentence[sentence.id]);
                   const chatError = chatErrorBySentence[sentence.id];
                   const isSpeaking = speakingSentenceId === sentence.id;
                   const history = Array.isArray(sentence.history) ? sentence.history : [];
@@ -914,7 +949,9 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                                         onKeyDown={(e) => {
                                           if (e.key === 'Enter' && !e.shiftKey) {
                                             e.preventDefault();
-                                            handleSendCorrectionQuestion(chunk, sentence);
+                                            if (!isSendingChat && !isChatCooldown) {
+                                              handleSendCorrectionQuestion(chunk, sentence);
+                                            }
                                           }
                                         }}
                                       />
@@ -924,6 +961,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                                         style={{ padding: '7px 11px', fontSize: 12.5 }}
                                         disabled={
                                           isSendingChat ||
+                                          isChatCooldown ||
                                           !(chatDraftsBySentence[sentence.id] || '').trim()
                                         }
                                         onClick={() =>

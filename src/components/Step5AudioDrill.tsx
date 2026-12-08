@@ -31,7 +31,7 @@ import {
   splitBatchAudioIntoSentences,
 } from '../utils/audioEngine';
 import { buildObsidianMarkdown } from '../utils/markdownExport';
-import { sanitizeMarkedHtml } from '../utils/sentences';
+import { renderShadowingMarkedHtml } from '../utils/sentences';
 import { speakPtPtInstant, stopPtPtWebSpeech } from '../utils/webSpeech';
 
 interface Step5AudioDrillProps {
@@ -595,7 +595,7 @@ export const Step5AudioDrill: React.FC<Step5AudioDrillProps> = ({
                     className="shadowing-marked"
                     style={{ fontSize: 18, margin: '2px 0 4px' }}
                     dangerouslySetInnerHTML={{
-                      __html: sanitizeMarkedHtml(item.markedHtml),
+                      __html: renderShadowingMarkedHtml(item.markedHtml, item.ipa),
                     }}
                   />
                 ) : (

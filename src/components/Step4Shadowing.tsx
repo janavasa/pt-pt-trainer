@@ -1,11 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  AlertCircle,
-  ArrowLeft,
-  ArrowRight,
-  Loader2,
-  RefreshCw,
-} from 'lucide-react';
+import { AlertCircle, ArrowLeft, ArrowRight, Loader2, RefreshCw } from 'lucide-react';
 import {
   AppSettings,
   ExtractedChunk,
@@ -13,7 +7,7 @@ import {
   ShadowingItem,
 } from '../types';
 import { generateShadowingGuides } from '../services/gemini';
-import { sanitizeMarkedHtml } from '../utils/sentences';
+import { renderShadowingMarkedHtml } from '../utils/sentences';
 
 interface Step4ShadowingProps {
   settings: AppSettings;
@@ -109,7 +103,15 @@ export const Step4Shadowing: React.FC<Step4ShadowingProps> = ({
           </h2>
           <p className="page-description">
             Underlined syllables show primary stress, <code>/</code> marks natural thought pauses,
-            followed by Lisbon European Portuguese IPA.
+            followed by Lisbon European Portuguese IPA.{' '}
+            <a
+              href="https://european-portuguese.info/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="ipa-reference-link"
+            >
+              PT-PT Pronunciation &amp; IPA Reference →
+            </a>
           </p>
         </div>
 
@@ -145,7 +147,9 @@ export const Step4Shadowing: React.FC<Step4ShadowingProps> = ({
             <article key={item.sentenceId} className="shadowing-card">
               <p
                 className="shadowing-marked"
-                dangerouslySetInnerHTML={{ __html: sanitizeMarkedHtml(item.markedHtml) }}
+                dangerouslySetInnerHTML={{
+                  __html: renderShadowingMarkedHtml(item.markedHtml, item.ipa),
+                }}
               />
               <p className="shadowing-ipa">{item.ipa}</p>
             </article>

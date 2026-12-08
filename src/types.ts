@@ -18,6 +18,8 @@ export interface ExtractedChunk {
   explanationEn: string;
   /** Pre-generated CEFR-calibrated PT-PT sample sentence from Step 1 (0 extra API calls in Step 2) */
   sampleAnswerPt?: string;
+  /** 4 pre-generated PT-PT journaling questions from Step 1 for 0-API-call cycling in Step 2 */
+  journalingQuestions?: string[];
   isCustom?: boolean;
 }
 
@@ -51,6 +53,10 @@ export interface PracticeCardData {
   usageNoteEn: string;
   variationsPt: string[];
   journalingPromptPt: string;
+  /** Pool of pre-generated PT-PT journaling questions (4 per batch) */
+  journalingQuestions?: string[];
+  /** Current 0-based index inside journalingQuestions */
+  questionIndex?: number;
   previousPromptsPt: string[];
   sampleAnswerPt?: string;
 }

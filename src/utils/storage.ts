@@ -6,7 +6,7 @@ const CUSTOM_RULES_KEY = 'customExtractionRules';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   apiKey: '',
-  textModel: 'gemini-2.5-flash',
+  textModel: 'gemini-3.5-flash-lite',
   ttsModel: 'gemini-2.5-flash-preview-tts',
   ttsVoice: 'Kore',
 };
@@ -42,6 +42,7 @@ export function loadSettings(): AppSettings {
       ...DEFAULT_SETTINGS,
       ...parsed,
       apiKey: (parsed.apiKey ?? '').trim() || envKey,
+      textModel: (parsed.textModel ?? '').trim() || DEFAULT_SETTINGS.textModel,
     };
   } catch {
     return { ...DEFAULT_SETTINGS, apiKey: envKey };

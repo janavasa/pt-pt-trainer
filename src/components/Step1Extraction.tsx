@@ -95,6 +95,7 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
   const [openChatByChunk, setOpenChatByChunk] = useState<Record<string, boolean>>({});
   const [chatDraftsByChunk, setChatDraftsByChunk] = useState<Record<string, string>>({});
   const [sendingChatByChunk, setSendingChatByChunk] = useState<Record<string, boolean>>({});
+  const [cooldownByChunk, setCooldownByChunk] = useState<Record<string, boolean>>({});
   const [chatErrorByChunk, setChatErrorByChunk] = useState<Record<string, string | null>>({});
   const [showSourceRef, setShowSourceRef] = useState(true);
   const [customChunkInput, setCustomChunkInput] = useState('');
@@ -103,10 +104,13 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const chatScrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const lastChatSentAtRef = useRef<Record<string, number>>({});
+  const cooldownTimersRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     return () => {
       stopPtPtWebSpeech();
+      Object.values(cooldownTimersRef.current).forEach((timerId) => window.clearTimeout(timerId));
     };
   }, []);
 
@@ -276,7 +280,15 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
 
   const handleSendChunkQuestion = async (chunk: ExtractedChunk) => {
     const question = (chatDraftsByChunk[chunk.id] || '').trim();
-    if (!question || sendingChatByChunk[chunk.id]) return;
+    const now = Date.now();
+    if (
+      !question ||
+      sendingChatByChunk[chunk.id] ||
+      cooldownByChunk[chunk.id] ||
+      now - (lastChatSentAtRef.current[chunk.id] || 0) < 3000
+    ) {
+      return;
+    }
 
     if (!settings.apiKey.trim()) {
       setChatErrorByChunk((prev) => ({
@@ -286,6 +298,16 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
       onOpenSettings();
       return;
     }
+
+    lastChatSentAtRef.current[chunk.id] = now;
+    setCooldownByChunk((prev) => ({ ...prev, [chunk.id]: true }));
+    if (cooldownTimersRef.current[chunk.id]) {
+      window.clearTimeout(cooldownTimersRef.current[chunk.id]);
+    }
+    cooldownTimersRef.current[chunk.id] = window.setTimeout(() => {
+      setCooldownByChunk((prev) => ({ ...prev, [chunk.id]: false }));
+      delete cooldownTimersRef.current[chunk.id];
+    }, 3000);
 
     const existingHistory = chunkChatsById[chunk.id] || [];
     const withUserMsg: ChunkChatMessage[] = [
@@ -301,13 +323,10 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
 
     try {
       const answer = await askAboutChunk(settings, {
-        sourceText,
         chunk,
         cefrLevel,
         history: existingHistory,
         question,
-        customRules,
-        grammarSources,
       });
       onUpdateChunkChat(chunk.id, [
         ...withUserMsg,
@@ -614,6 +633,7 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
               const isChatOpen = Boolean(openChatByChunk[item.id]);
               const chatMessages = chunkChatsById[item.id] || [];
               const isSendingChat = Boolean(sendingChatByChunk[item.id]);
+              const isChatCooldown = Boolean(cooldownByChunk[item.id]);
               const chatError = chatErrorByChunk[item.id];
 
               return (
@@ -841,7 +861,9 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' && !e.shiftKey) {
                                 e.preventDefault();
-                                handleSendChunkQuestion(item);
+                                if (!isSendingChat && !isChatCooldown) {
+                                  handleSendChunkQuestion(item);
+                                }
                               }
                             }}
                           />
@@ -850,7 +872,9 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
                             className="btn btn-primary btn-sm"
                             style={{ padding: '7px 11px', fontSize: 12.5 }}
                             disabled={
-                              isSendingChat || !(chatDraftsByChunk[item.id] || '').trim()
+                              isSendingChat ||
+                              isChatCooldown ||
+                              !(chatDraftsByChunk[item.id] || '').trim()
                             }
                             onClick={() => handleSendChunkQuestion(item)}
                           >
