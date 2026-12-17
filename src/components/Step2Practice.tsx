@@ -187,7 +187,7 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
       <div className="page-header">
         <div>
           <h2 id="step2-heading" className="page-title">
-            Writing Practice
+            2. Writing Practice
           </h2>
           <p className="page-description">
             Write at least three European Portuguese sentences for each chunk.
@@ -347,7 +347,7 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
       <div className="step-footer">
         <button type="button" className="btn btn-secondary" onClick={onBack}>
           <ArrowLeft size={16} />
-          Back to Extraction
+          Back to 1. Extraction
         </button>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
@@ -363,7 +363,7 @@ export const Step2Practice: React.FC<Step2PracticeProps> = ({
             onClick={onSubmitForReview}
           >
             <Send size={16} />
-            Submit for Review
+            Next to 3. Review
             <ArrowRight size={16} />
           </button>
         </div>

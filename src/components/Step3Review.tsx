@@ -603,7 +603,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
       <div className="page-header">
         <div>
           <h2 id="step3-heading" className="page-title">
-            Review
+            3. Review
           </h2>
         </div>
 
@@ -1008,7 +1008,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
       <div className="step-footer">
         <button type="button" className="btn btn-secondary" onClick={onBack}>
           <ArrowLeft size={16} />
-          Back to Writing Practice
+          Back to 2. Writing Practice
         </button>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
@@ -1045,7 +1045,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                 disabled={!allFavoritesSelected || isCheckingBatch}
                 onClick={onProceedToAudioDrill}
               >
-                Continue to Audio Drill
+                Next to 4. Audio Drill &amp; Export
                 <ArrowRight size={17} />
               </button>
             </>

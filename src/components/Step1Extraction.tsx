@@ -346,7 +346,7 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
       <div className="page-header">
         <div>
           <h2 id="step1-heading" className="page-title">
-            Extraction
+            1. Extraction
           </h2>
           <p className="page-description">
             Paste European Portuguese text or upload a photo of your notes.
@@ -906,7 +906,7 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
                 disabled={!canProceed}
                 onClick={onNext}
               >
-                Next to practice
+                Next to 2. Writing Practice
                 <ArrowRight size={17} />
               </button>
             </span>

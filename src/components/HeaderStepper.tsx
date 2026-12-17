@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, KeyRound, RotateCcw } from 'lucide-react';
+import { KeyRound, RotateCcw } from 'lucide-react';
 import { StepId } from '../types';
 
 interface HeaderStepperProps {
@@ -95,9 +95,7 @@ export const HeaderStepper: React.FC<HeaderStepperProps> = ({
                     if (isClickable) onSelectStep(step.id);
                   }}
                 >
-                  <span className="mini-step-num">
-                    {isCompleted ? <Check size={11} strokeWidth={3} /> : step.id}
-                  </span>
+                  <span className="mini-step-num">{step.id}</span>
                   {isActive && <span className="mini-step-label">{step.label}</span>}
                 </button>
                 {index < STEPS.length - 1 && (

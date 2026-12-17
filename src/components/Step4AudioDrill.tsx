@@ -254,7 +254,7 @@ export const Step4AudioDrill: React.FC<Step4AudioDrillProps> = ({
       <div className="page-header">
         <div>
           <h2 id="step4-heading" className="page-title">
-            Audio Drill &amp; Markdown Export
+            4. Audio Drill &amp; Export
           </h2>
         </div>
       </div>
@@ -502,7 +502,7 @@ export const Step4AudioDrill: React.FC<Step4AudioDrillProps> = ({
       <div className="step-footer">
         <button type="button" className="btn btn-secondary" onClick={onBack}>
           <ArrowLeft size={16} />
-          Back to Review
+          Back to 3. Review
         </button>
 
         <span style={{ fontSize: 13, color: 'var(--ink-muted)' }}>
