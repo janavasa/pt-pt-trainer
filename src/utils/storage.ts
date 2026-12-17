@@ -1,4 +1,5 @@
-import { AppSettings, CustomExtractionRule, SessionState } from '../types';
+import { AppSettings, CustomExtractionRule, SessionState, StepId } from '../types';
+import { isExplanationLanguage } from './localization';
 
 const SETTINGS_KEY = 'ptpt_trainer_settings_v1';
 const SESSION_KEY = 'ptpt_trainer_session_v1';
@@ -9,6 +10,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   textModel: 'gemini-3.5-flash-lite',
   ttsModel: 'gemini-2.5-flash-preview-tts',
   ttsVoice: 'Kore',
+  explanationLanguage: 'pt-PT',
 };
 
 export const INITIAL_SESSION: SessionState = {
@@ -25,10 +27,15 @@ export const INITIAL_SESSION: SessionState = {
   reviewedSentences: [],
   reviewChatsBySentenceId: {},
   selectedSentenceByChunk: {},
-  shadowingItems: [],
-  shadowingSnapshot: {},
   speedMode: 'natural',
 };
+
+function clampStep(raw: unknown): StepId {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 1) return 1;
+  if (n >= 4) return 4;
+  return Math.round(n) as StepId;
+}
 
 export function loadSettings(): AppSettings {
   const envKey = (import.meta.env.VITE_GEMINI_API_KEY || '').trim();
@@ -43,6 +50,9 @@ export function loadSettings(): AppSettings {
       ...parsed,
       apiKey: (parsed.apiKey ?? '').trim() || envKey,
       textModel: (parsed.textModel ?? '').trim() || DEFAULT_SETTINGS.textModel,
+      explanationLanguage: isExplanationLanguage(parsed.explanationLanguage)
+        ? parsed.explanationLanguage
+        : DEFAULT_SETTINGS.explanationLanguage,
     };
   } catch {
     return { ...DEFAULT_SETTINGS, apiKey: envKey };
@@ -67,9 +77,14 @@ export function loadSession(): SessionState {
         ? (val as Record<string, T>)
         : {};
 
+    const currentStep = clampStep(parsed.currentStep);
+    const maxReachedStep = Math.max(currentStep, clampStep(parsed.maxReachedStep)) as StepId;
+
     return {
       ...INITIAL_SESSION,
       ...parsed,
+      currentStep,
+      maxReachedStep,
       extractedChunks: Array.isArray(parsed.extractedChunks) ? parsed.extractedChunks : [],
       selectedChunkIds: Array.isArray(parsed.selectedChunkIds) ? parsed.selectedChunkIds : [],
       chunkChatsById: safeRecord(parsed.chunkChatsById),
@@ -84,8 +99,6 @@ export function loadSession(): SessionState {
         : [],
       reviewChatsBySentenceId: safeRecord(parsed.reviewChatsBySentenceId),
       selectedSentenceByChunk: safeRecord(parsed.selectedSentenceByChunk),
-      shadowingItems: Array.isArray(parsed.shadowingItems) ? parsed.shadowingItems : [],
-      shadowingSnapshot: safeRecord(parsed.shadowingSnapshot),
     };
   } catch {
     return { ...INITIAL_SESSION };
@@ -121,9 +134,13 @@ export function loadCustomExtractionRules(): CustomExtractionRule[] {
       )
       .map((item) => ({
         id: item.id,
+        dbId: item.dbId,
         ruleText: item.ruleText.trim(),
+        badExample: typeof item.badExample === 'string' ? item.badExample.trim() : undefined,
+        goodExample: typeof item.goodExample === 'string' ? item.goodExample.trim() : undefined,
         chunkContext: typeof item.chunkContext === 'string' ? item.chunkContext.trim() : undefined,
         createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+        isShared: Boolean(item.isShared),
       }))
       .filter((item) => item.ruleText.length > 0);
   } catch {
@@ -138,4 +155,3 @@ export function saveCustomExtractionRules(rules: CustomExtractionRule[]): void {
     // Ignore storage quota errors
   }
 }
-

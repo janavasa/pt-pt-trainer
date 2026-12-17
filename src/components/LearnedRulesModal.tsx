@@ -1,17 +1,37 @@
-import React, { useState } from 'react';
-import { BookOpen, Check, Pencil, Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  Cloud,
+  CloudOff,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { CustomExtractionRule } from '../types';
 
 interface LearnedRulesModalProps {
   rules: CustomExtractionRule[];
-  onAddRule: (ruleText: string, chunkContext?: string) => void;
-  onUpdateRule: (id: string, ruleText: string) => void;
-  onDeleteRule: (id: string) => void;
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+  syncMessage: string | null;
+  lastSyncedAt: string | null;
+  onSyncNow: () => Promise<void>;
+  onAddRule: (ruleText: string, chunkContext?: string) => Promise<void>;
+  onUpdateRule: (rule: CustomExtractionRule, ruleText: string) => Promise<void>;
+  onDeleteRule: (rule: CustomExtractionRule) => Promise<void>;
   onClose: () => void;
 }
 
 export const LearnedRulesModal: React.FC<LearnedRulesModalProps> = ({
   rules,
+  syncStatus,
+  syncMessage,
+  lastSyncedAt,
+  onSyncNow,
   onAddRule,
   onUpdateRule,
   onDeleteRule,
@@ -20,13 +40,28 @@ export const LearnedRulesModal: React.FC<LearnedRulesModalProps> = ({
   const [newRuleText, setNewRuleText] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
+  const [isAdding, setIsAdding] = useState(false);
+  const [busyRuleId, setBusyRuleId] = useState<string | null>(null);
 
-  const handleAdd = (e: React.FormEvent) => {
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !editingId) onClose();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [onClose, editingId]);
+
+  const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newRuleText.trim();
-    if (!trimmed) return;
-    onAddRule(trimmed);
-    setNewRuleText('');
+    if (!trimmed || isAdding) return;
+    setIsAdding(true);
+    try {
+      await onAddRule(trimmed);
+      setNewRuleText('');
+    } finally {
+      setIsAdding(false);
+    }
   };
 
   const handleStartEdit = (rule: CustomExtractionRule) => {
@@ -34,13 +69,33 @@ export const LearnedRulesModal: React.FC<LearnedRulesModalProps> = ({
     setEditingText(rule.ruleText);
   };
 
-  const handleSaveEdit = (id: string) => {
+  const handleSaveEdit = async (rule: CustomExtractionRule) => {
     const trimmed = editingText.trim();
-    if (!trimmed) return;
-    onUpdateRule(id, trimmed);
-    setEditingId(null);
-    setEditingText('');
+    if (!trimmed || busyRuleId) return;
+    setBusyRuleId(rule.id);
+    try {
+      await onUpdateRule(rule, trimmed);
+      setEditingId(null);
+      setEditingText('');
+    } finally {
+      setBusyRuleId(null);
+    }
   };
+
+  const handleDelete = async (rule: CustomExtractionRule) => {
+    if (busyRuleId) return;
+    setBusyRuleId(rule.id);
+    try {
+      await onDeleteRule(rule);
+    } finally {
+      setBusyRuleId(null);
+    }
+  };
+
+  const syncedCount = rules.filter((r) => r.isShared).length;
+  const formattedSyncTime = lastSyncedAt
+    ? new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : null;
 
   return (
     <div
@@ -52,7 +107,7 @@ export const LearnedRulesModal: React.FC<LearnedRulesModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card" style={{ maxWidth: 600 }}>
+      <div className="modal-card modal-card-wide">
         <div className="modal-header">
           <h2
             id="learned-rules-title"
@@ -72,60 +127,120 @@ export const LearnedRulesModal: React.FC<LearnedRulesModalProps> = ({
           </button>
         </div>
 
-        <p style={{ margin: '0 0 16px', fontSize: 13.5, color: 'var(--ink-secondary)' }}>
-          Every rule below is saved locally in <code>customExtractionRules</code> and automatically
-          appended as <strong>USER-REPORTED MISTAKES TO AVOID</strong> in every future Step 1 chunk
-          extraction.
+        <p className="modal-plain-intro">
+          <strong>Learned Rules</strong> are European Portuguese (PT-PT) grammar and phrasing
+          notes you teach the app. Whenever you report a mistake or add a rule here, it is saved
+          and automatically applied in future sessions so the AI avoids making the same mistake
+          again.
         </p>
 
-        <form onSubmit={handleAdd} style={{ display: 'flex', gap: 8, marginBottom: 18 }}>
+        {/* Live Supabase Read/Write Synchronization Bar */}
+        <div className={`sync-status-bar ${syncStatus}`}>
+          <div className="sync-status-info">
+            {syncStatus === 'syncing' ? (
+              <Loader2 size={14} className="spin" />
+            ) : syncStatus === 'synced' ? (
+              <Cloud size={14} />
+            ) : (
+              <CloudOff size={14} />
+            )}
+            <span>
+              {syncStatus === 'syncing' && 'Syncing with Supabase database...'}
+              {syncStatus === 'synced' && (
+                <>
+                  <strong>Supabase Connected (Read &amp; Write)</strong> · {syncedCount} synced rule
+                  {syncedCount === 1 ? '' : 's'}
+                  {formattedSyncTime ? ` · Updated ${formattedSyncTime}` : ''}
+                </>
+              )}
+              {syncStatus === 'offline' && (
+                <>
+                  <strong>Local browser storage only</strong> · Supabase not reachable
+                </>
+              )}
+              {syncStatus === 'error' && (
+                <>
+                  <strong>Supabase Sync Issue</strong>
+                  {syncMessage ? ` · ${syncMessage}` : ''}
+                </>
+              )}
+              {syncStatus === 'idle' && 'Checking Supabase connection...'}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ padding: '4px 8px', fontSize: 12 }}
+            disabled={syncStatus === 'syncing'}
+            onClick={() => void onSyncNow()}
+            title="Refresh rules from Supabase"
+          >
+            <RefreshCw size={12} className={syncStatus === 'syncing' ? 'spin' : ''} />
+            Sync
+          </button>
+        </div>
+
+        {syncMessage && syncStatus !== 'error' && (
+          <div className="sync-feedback-note" role="status">
+            <AlertCircle size={13} style={{ flexShrink: 0 }} />
+            <span>{syncMessage}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleAdd} style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
           <input
             type="text"
             className="input"
             style={{ padding: '9px 12px', fontSize: 14 }}
-            placeholder='Add a custom rule (e.g., "Never confuse estar + adjective with estar a + infinitive")'
+            placeholder='Add a PT-PT rule (e.g., "Never confuse estar + adjective with estar a + infinitive")'
             value={newRuleText}
+            disabled={isAdding}
             onChange={(e) => setNewRuleText(e.target.value)}
           />
           <button
             type="submit"
             className="btn btn-primary btn-sm"
-            disabled={!newRuleText.trim()}
+            disabled={isAdding || !newRuleText.trim()}
           >
-            <Plus size={15} />
-            Add Rule
+            {isAdding ? <Loader2 size={14} className="spin" /> : <Plus size={15} />}
+            {isAdding ? 'Saving...' : 'Add Rule'}
           </button>
         </form>
 
         {rules.length === 0 ? (
           <div className="card-subtle" style={{ textAlign: 'center', padding: '24px 16px' }}>
             <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--ink-primary)' }}>
-              No custom rules taught yet
+              No learned rules saved yet
             </div>
             <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--ink-muted)' }}>
-              Click <strong>&ldquo;Report mistake&rdquo;</strong> on any extracted chunk card in
-              Step 1, or add a rule above to guide future extractions.
+              Use <strong>&ldquo;Report mistake&rdquo;</strong> on a chunk or example, or add a
+              rule above to save it directly to Supabase.
             </p>
           </div>
         ) : (
           <div className="rules-list">
             {rules.map((rule) => {
               const isEditing = editingId === rule.id;
+              const isBusy = busyRuleId === rule.id;
 
               return (
                 <div key={rule.id} className="rule-item">
                   {isEditing ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
+                    <div
+                      style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}
+                    >
                       <input
                         type="text"
                         className="input"
                         style={{ padding: '8px 11px', fontSize: 14 }}
                         value={editingText}
+                        disabled={isBusy}
                         onChange={(e) => setEditingText(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            handleSaveEdit(rule.id);
+                            void handleSaveEdit(rule);
                           } else if (e.key === 'Escape') {
                             setEditingId(null);
                           }
@@ -136,6 +251,7 @@ export const LearnedRulesModal: React.FC<LearnedRulesModalProps> = ({
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
+                          disabled={isBusy}
                           onClick={() => setEditingId(null)}
                         >
                           Cancel
@@ -143,10 +259,14 @@ export const LearnedRulesModal: React.FC<LearnedRulesModalProps> = ({
                         <button
                           type="button"
                           className="btn btn-primary btn-sm"
-                          disabled={!editingText.trim()}
-                          onClick={() => handleSaveEdit(rule.id)}
+                          disabled={isBusy || !editingText.trim()}
+                          onClick={() => void handleSaveEdit(rule)}
                         >
-                          <Check size={14} />
+                          {isBusy ? (
+                            <Loader2 size={13} className="spin" />
+                          ) : (
+                            <Check size={14} />
+                          )}
                           Save
                         </button>
                       </div>
@@ -154,43 +274,52 @@ export const LearnedRulesModal: React.FC<LearnedRulesModalProps> = ({
                   ) : (
                     <>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        {rule.isShared ? (
-                          <div className="rule-context-tag">
-                            Verified Shared Rule (Supabase)
-                          </div>
-                        ) : (
-                          rule.chunkContext && (
-                            <div className="rule-context-tag">
-                              Reported on: &ldquo;{rule.chunkContext}&rdquo;
-                            </div>
-                          )
-                        )}
+                        <div className="rule-meta-row">
+                          {rule.isShared ? (
+                            <span className="rule-context-tag">Synced · Supabase</span>
+                          ) : (
+                            <span className="rule-context-tag local">Local only</span>
+                          )}
+                          {rule.chunkContext && (
+                            <span className="rule-context-note">
+                              Chunk: &ldquo;{rule.chunkContext}&rdquo;
+                            </span>
+                          )}
+                        </div>
                         <div className="rule-item-text">{rule.ruleText}</div>
                       </div>
-                      {!rule.isShared && (
-                        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            style={{ padding: '6px 8px' }}
-                            onClick={() => handleStartEdit(rule)}
-                            aria-label="Edit rule"
-                            title="Edit rule"
-                          >
-                            <Pencil size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            style={{ padding: '6px 8px', color: 'var(--danger)' }}
-                            onClick={() => onDeleteRule(rule.id)}
-                            aria-label="Delete rule"
-                            title="Delete rule"
-                          >
+                      <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '6px 8px' }}
+                          disabled={Boolean(busyRuleId)}
+                          onClick={() => handleStartEdit(rule)}
+                          aria-label="Edit rule"
+                          title="Edit rule"
+                        >
+                          <Pencil size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '6px 8px', color: 'var(--danger)' }}
+                          disabled={Boolean(busyRuleId)}
+                          onClick={() => void handleDelete(rule)}
+                          aria-label="Delete rule"
+                          title={
+                            rule.isShared
+                              ? 'Delete rule from Supabase database'
+                              : 'Delete local rule'
+                          }
+                        >
+                          {isBusy ? (
+                            <Loader2 size={14} className="spin" />
+                          ) : (
                             <Trash2 size={14} />
-                          </button>
-                        </div>
-                      )}
+                          )}
+                        </button>
+                      </div>
                     </>
                   )}
                 </div>
@@ -199,15 +328,7 @@ export const LearnedRulesModal: React.FC<LearnedRulesModalProps> = ({
           </div>
         )}
 
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            marginTop: 20,
-            paddingTop: 14,
-            borderTop: '1px solid var(--border)',
-          }}
-        >
+        <div className="modal-footer-bar">
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             Done
           </button>

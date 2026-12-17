@@ -1,20 +1,32 @@
 export type CefrLevel = 'A1' | 'A2' | 'B1' | 'B2';
 
-export type StepId = 1 | 2 | 3 | 4 | 5;
+export type StepId = 1 | 2 | 3 | 4;
 
 export type AudioSpeedMode = 'natural' | 'slow';
+
+export type ExplanationLanguage = 'pt-PT' | 'en' | 'cs';
+
+export interface LocalizedText {
+  'pt-PT': string;
+  en?: string;
+  cs?: string;
+}
 
 export interface AppSettings {
   apiKey: string;
   textModel: string;
   ttsModel: string;
   ttsVoice: string;
+  explanationLanguage: ExplanationLanguage;
 }
 
 export interface ExtractedChunk {
   id: string;
   chunk: string;
   originalSentence: string;
+  /** Primary learner-friendly PT-PT explanation + optional EN/CZ translations */
+  explanation?: LocalizedText;
+  /** Legacy / fallback explanation string */
   explanationEn: string;
   /** Pre-generated CEFR-calibrated PT-PT sample sentence from Step 1 (0 extra API calls in Step 2) */
   sampleAnswerPt?: string;
@@ -25,10 +37,14 @@ export interface ExtractedChunk {
 
 export interface CustomExtractionRule {
   id: string;
+  /** Database primary key in Supabase `learned_rules` table when synced */
+  dbId?: string | number;
   ruleText: string;
+  badExample?: string;
+  goodExample?: string;
   chunkContext?: string;
   createdAt: string;
-  /** True when loaded from the shared verified Supabase learned_rules table */
+  /** True when persisted in the connected Supabase `learned_rules` table */
   isShared?: boolean;
 }
 
@@ -52,6 +68,9 @@ export interface GrammarSourceFile {
 
 export interface PracticeCardData {
   chunkId: string;
+  /** Primary PT-PT usage note + EN/CZ translations */
+  usageNote?: LocalizedText;
+  /** Legacy / fallback usage note string */
   usageNoteEn: string;
   variationsPt: string[];
   journalingPromptPt: string;
@@ -66,6 +85,7 @@ export interface PracticeCardData {
 export interface ClarificationMessage {
   role: 'ai' | 'user';
   text: string;
+  localizedText?: LocalizedText;
 }
 
 export type SentenceReviewStatus =
@@ -82,23 +102,15 @@ export interface ReviewedSentence {
   originalText: string;
   currentText: string;
   status: SentenceReviewStatus;
-  /** Short, specific Socratic clarification question in English (only when flagged) */
+  /** Localized Socratic clarification hint (PT-PT default + EN/CZ) */
+  clarificationQuestion?: LocalizedText;
+  /** Legacy / fallback English clarification question */
   clarificationQuestionEn?: string;
-  /** Concise note about why it passed or was resolved (in English) */
+  /** Localized resolution note (PT-PT default + EN/CZ) */
+  resolutionNote?: LocalizedText;
+  /** Legacy / fallback resolution note */
   resolutionNoteEn?: string;
   history: ClarificationMessage[];
-}
-
-export interface ShadowingItem {
-  chunkId: string;
-  sentenceId: string;
-  plainSentence: string;
-  /** Clean text divided into syllables with '.', stressed syllables wrapped in **...**, natural pauses marked with / */
-  markedSentence: string;
-  /** Legacy field kept optional for backward compatibility with older saved sessions */
-  markedHtml?: string;
-  /** Lisbon standard European Portuguese IPA with primary stress ˈ */
-  ipa: string;
 }
 
 export interface SessionState {
@@ -122,9 +134,5 @@ export interface SessionState {
   reviewChatsBySentenceId: Record<string, ChunkChatMessage[]>;
   /** Selected favorite sentenceId per chunkId (3 total) */
   selectedSentenceByChunk: Record<string, string>;
-  /** Shadowing guides for the 3 selected sentences */
-  shadowingItems: ShadowingItem[];
-  /** Snapshot of selected sentences last generated for Step 4 */
-  shadowingSnapshot: Record<string, string>;
   speedMode: AudioSpeedMode;
 }

@@ -6,11 +6,15 @@ import {
   CustomExtractionRule,
   ExtractedChunk,
   GrammarSourceFile,
+  LocalizedText,
   PracticeCardData,
-  ReviewedSentence,
-  ShadowingItem,
 } from '../types';
-import { normalizeShadowingMarkedText, stripMarkdownFormatting } from '../utils/sentences';
+import { stripMarkdownFormatting } from '../utils/sentences';
+import {
+  buildLocalizedText,
+  getExplanationLanguageName,
+  getLocalizedText,
+} from '../utils/localization';
 import {
   checkSentencesBatchWithLanguageTool,
   checkTextWithLanguageTool,
@@ -21,8 +25,8 @@ const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models
 
 const PT_PT_SYSTEM_RULES = `
 STRICT EUROPEAN PORTUGUESE (PT-PT) & PEDAGOGICAL RULES:
-1. ALL instructions, explanations, usage notes, feedback, and clarification questions MUST be in clear, natural English.
-2. ALL Portuguese examples, chunks, variations, journaling prompts, and transcriptions MUST be strictly European Portuguese (PT-PT, Lisbon standard).
+1. Primary explanations, usage notes, feedback, and clarification hints MUST be written in clear, simple, learner-friendly European Portuguese (PT-PT, Lisbon standard), with accurate English (EN) and Czech (CZ) translations whenever requested by the output schema.
+2. ALL Portuguese examples, chunks, variations, journaling prompts, and explanations MUST be strictly European Portuguese (PT-PT, Lisbon standard).
 3. NEVER use Brazilian Portuguese (PT-BR) vocabulary, grammar, or phrasing:
    - ALWAYS use "estar a + infinitive" (e.g. "estou a falar", "estava a pensar"), NEVER gerunds ("estou falando").
    - ALWAYS use PT-PT clitic pronoun placement: enclisis in affirmative main clauses ("disse-me", "sinto-me", "ajuda-me"), proclisis only after attractors ("não me disse", "que me ajuda", "já se sabe", "também te digo").
@@ -366,7 +370,7 @@ export async function extractTextFromImage(
 }
 
 /**
- * Step 1: Extract 5 to 6 high-frequency, natural PT-PT chunks from source text,
+ * Step 1: Extract 5 high-frequency, natural PT-PT chunks from source text,
  * enforcing strict PT-PT grammatical verification, local /grammar-sources/ grounding,
  * and user-reported rules.
  */
@@ -387,7 +391,7 @@ ${groundingContext}
 TASK:
 Analyze the following European Portuguese (PT-PT) source text for a learner targeting CEFR level ${cefrLevel} (whose native language is Czech / a Slavic language).
 
-Extract **5 to 6 high-frequency, natural PT-PT chunks** from the text. Prioritize:
+Extract **exactly 5 high-frequency, natural PT-PT chunks** from the text. Prioritize:
 - Idiomatic expressions and everyday conversational connectors
 - Natural collocations and fixed verb+preposition or reflexive frames
 - Structures that cannot be translated word-for-word from Czech/Slavic languages (e.g. "estar a + inf", "dar jeito", "fazer sentido", "ir ter com", "acabar por + inf", "valer a pena", "ficar com", "pois é", etc.)
@@ -403,12 +407,14 @@ STRICT PT-PT GRAMMATICAL VERIFICATION (MANDATORY BEFORE LABELING ANY CHUNK):
 2. EXPLICIT NEGATIVE EXAMPLE TO AVOID: NEVER misclassify \`estar + adjective/participle\` (such as "Não estou atrasada", where "atrasada" is an adjective/participle, or "estou cansado", "está pronto", "está aberto") as the European Portuguese continuous aspect **"estar a + infinitive"**.
    - **"estar a + infinitive"** STRICTLY requires the standalone preposition **"a"** directly followed by an infinitive verb ending in **-ar, -er, -ir, or -or** (e.g., "estou a falar", "estava a pensar", "estamos a ir").
    - If there is NO preposition "a" + infinitive verb, do NOT call it continuous aspect or "estar a + infinitive"! Label it accurately as \`estar + adjective\` / state expression.
-3. Ensure every chunk's English explanation accurately matches its real part of speech, transitivity, reflexivity, and syntax in the source sentence.
+3. Ensure every chunk's explanation accurately matches its real part of speech, transitivity, reflexivity, and syntax in the source sentence.
 
 For EACH chunk, provide:
 - "chunk": the concise reusable PT-PT chunk (exact natural PT-PT phrasing)
 - "originalSentence": the EXACT original sentence copied from the source text where this chunk appears
-- "explanationEn": a clear, simple, grammatically accurate explanation in natural English (1–2 sentences max)
+- "explanationPt": a clear, simple, learner-friendly explanation in European Portuguese (PT-PT, calibrated for a ${cefrLevel} learner, 1–2 short sentences max)
+- "explanationEn": the equivalent concise explanation in natural English (1–2 sentences max)
+- "explanationCs": the equivalent concise explanation in natural Czech (1–2 sentences max)
 - "journalingQuestions": an array of **4 distinct, varied personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to CEFR level ${cefrLevel}, using natural "tu" address (never PT-BR), each exploring a different everyday topic to inspire personal sentences with this chunk
 - "sample_answer": 1 natural, personal European Portuguese (PT-PT) sample sentence calibrated to CEFR level ${cefrLevel} directly answering the first question in "journalingQuestions" using this chunk (100% accurate PT-PT diacritics, never PT-BR)
 
@@ -423,7 +429,9 @@ Return ONLY valid JSON matching this schema:
     {
       "chunk": "string",
       "originalSentence": "string",
+      "explanationPt": "string",
       "explanationEn": "string",
+      "explanationCs": "string",
       "journalingQuestions": ["string", "string", "string", "string"],
       "sample_answer": "string"
     }
@@ -443,7 +451,9 @@ Return ONLY valid JSON matching this schema:
     chunks: Array<{
       chunk: string;
       originalSentence: string;
-      explanationEn: string;
+      explanationPt?: string;
+      explanationEn?: string;
+      explanationCs?: string;
       journalingQuestions?: string[];
       sample_answer?: string;
     }>;
@@ -453,15 +463,21 @@ Return ONLY valid JSON matching this schema:
     throw new Error('No PT-PT chunks could be extracted from that text. Try pasting a longer passage.');
   }
 
-  return parsed.chunks.slice(0, 6).map((item, index) => {
+  return parsed.chunks.slice(0, 5).map((item, index) => {
     const questions = Array.isArray(item.journalingQuestions)
       ? item.journalingQuestions.map((q) => String(q).trim()).filter(Boolean).slice(0, 4)
       : [];
+    const explanation = buildLocalizedText(
+      item.explanationPt,
+      item.explanationEn,
+      item.explanationCs
+    );
     return {
       id: `chunk-${Date.now()}-${index}`,
       chunk: String(item.chunk || '').trim(),
       originalSentence: String(item.originalSentence || '').trim(),
-      explanationEn: String(item.explanationEn || '').trim(),
+      explanation,
+      explanationEn: String(item.explanationEn || item.explanationPt || '').trim(),
       journalingQuestions: questions.length > 0 ? questions : undefined,
       sampleAnswerPt: item.sample_answer ? String(item.sample_answer).trim() : undefined,
     };
@@ -501,16 +517,19 @@ INSTRUCTIONS:
 1. Locate the EXACT verbatim sentence in the SOURCE TEXT where this chunk (or its conjugated/inflected form) appears, and copy that exact sentence into "originalSentence".
    - Do NOT pair it with an unrelated sentence or invent a sentence. If the phrase genuinely does not appear anywhere in the source text, return "" for "originalSentence".
 2. Return "chunk" cleanly formatted in standard European Portuguese (PT-PT) preserving the learner's chosen phrase.
-3. Write "explanationEn": a clear, concise, grammatically accurate explanation in natural English (1–2 sentences) explaining what the chunk means and how it works grammatically in this exact PT-PT context.
-4. Write "journalingQuestions": an array of **4 distinct, varied personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to CEFR level ${cefrLevel}, using natural "tu" address, each offering a different personal angle to practice this chunk.
-5. Write "sample_answer": 1 natural, personal European Portuguese (PT-PT) sample sentence calibrated to CEFR level ${cefrLevel} answering the first question in "journalingQuestions" using this chunk (strictly PT-PT with accurate diacritics).
-6. STRICT GRAMMATICAL VERIFICATION: Never misclassify \`estar + adjective/participle\` (e.g. "Não estou atrasada") as \`estar a + infinitive\` (which strictly requires standalone "a" + infinitive ending in -ar/-er/-ir/-or). Verify the true part of speech and syntax.
+3. Write "explanationPt": a clear, simple, learner-friendly explanation in European Portuguese (PT-PT, calibrated for ${cefrLevel}, 1–2 sentences) explaining what the chunk means and how it works grammatically in this exact PT-PT context.
+4. Write "explanationEn" (natural English) and "explanationCs" (natural Czech) translations of that explanation (1–2 sentences each).
+5. Write "journalingQuestions": an array of **4 distinct, varied personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to CEFR level ${cefrLevel}, using natural "tu" address, each offering a different personal angle to practice this chunk.
+6. Write "sample_answer": 1 natural, personal European Portuguese (PT-PT) sample sentence calibrated to CEFR level ${cefrLevel} answering the first question in "journalingQuestions" using this chunk (strictly PT-PT with accurate diacritics).
+7. STRICT GRAMMATICAL VERIFICATION: Never misclassify \`estar + adjective/participle\` (e.g. "Não estou atrasada") as \`estar a + infinitive\` (which strictly requires standalone "a" + infinitive ending in -ar/-er/-ir/-or). Verify the true part of speech and syntax.
 
 Return ONLY valid JSON matching this schema:
 {
   "chunk": "string",
   "originalSentence": "string",
+  "explanationPt": "string",
   "explanationEn": "string",
+  "explanationCs": "string",
   "journalingQuestions": ["string", "string", "string", "string"],
   "sample_answer": "string"
 }
@@ -527,7 +546,9 @@ Return ONLY valid JSON matching this schema:
   const parsed = parseJsonResponse<{
     chunk: string;
     originalSentence: string;
-    explanationEn: string;
+    explanationPt?: string;
+    explanationEn?: string;
+    explanationCs?: string;
     journalingQuestions?: string[];
     sample_answer?: string;
   }>(extractTextFromResponse(data));
@@ -536,11 +557,18 @@ Return ONLY valid JSON matching this schema:
     ? parsed.journalingQuestions.map((q) => String(q).trim()).filter(Boolean).slice(0, 4)
     : [];
 
+  const explanation = buildLocalizedText(
+    parsed.explanationPt,
+    parsed.explanationEn,
+    parsed.explanationCs
+  );
+
   return {
     id: `chunk-custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     chunk: String(parsed.chunk || userChunk).trim(),
     originalSentence: String(parsed.originalSentence || '').trim(),
-    explanationEn: String(parsed.explanationEn || '').trim(),
+    explanation,
+    explanationEn: String(parsed.explanationEn || parsed.explanationPt || '').trim(),
     journalingQuestions: questions.length > 0 ? questions : undefined,
     sampleAnswerPt: parsed.sample_answer ? String(parsed.sample_answer).trim() : undefined,
     isCustom: true,
@@ -563,6 +591,12 @@ export async function askAboutChunk(
 ): Promise<string> {
   const { chunk, cefrLevel, history, question } = params;
   const recentHistory = history.slice(-6);
+  const preferredLangName = getExplanationLanguageName(settings.explanationLanguage);
+  const cardExplanation = getLocalizedText(
+    chunk.explanation,
+    chunk.explanationEn,
+    settings.explanationLanguage
+  );
 
   const systemText = `
 ${PT_PT_SYSTEM_RULES}
@@ -571,11 +605,12 @@ ROLE & CARD CONTEXT:
 You are a concise European Portuguese (PT-PT) tutor answering a question inside a Phrase Q&A card.
 - Target PT-PT Chunk: "${chunk.chunk}"
 - Source Sentence: "${chunk.originalSentence || '(not provided)'}"
-- Card Explanation: "${chunk.explanationEn}"
+- Card Explanation: "${cardExplanation}"
 - Learner CEFR Level: ${cefrLevel}
+- Preferred Explanation Language: ${preferredLangName}
 
 RESPONSE RULES:
-1. Reply concisely in clear English — UNLESS the learner writes their question in Czech (then reply concisely in natural Czech).
+1. Reply concisely in clear, learner-friendly ${preferredLangName} (keep language accessible for CEFR ${cefrLevel} when replying in PT-PT) — UNLESS the learner explicitly writes their question in a different language (e.g., English or Czech), in which case match the learner's language naturally.
 2. Strictly follow European Portuguese (PT-PT) grammar and vocabulary (never Brazilian Portuguese).
 3. Include 1–2 short PT-PT examples when helpful.
 4. PLAIN TEXT ONLY: Never use Markdown symbols (**, *, __, #, backticks).
@@ -656,13 +691,15 @@ Before writing ANY Portuguese variation sentence or sample answer, you MUST firs
 - Enforce strict PT-PT clitic placement (ênclise in affirmative main clauses like "sinto-me", próclise after attractors like "não me sinto", "que se passa", "já te disse") and "estar a + infinitive".
 
 For EACH chunk, generate:
-1. "usageNoteEn": A brief, practical usage note in English (1–2 sentences: how/when Portuguese speakers use it, any preposition/enclisis pattern to watch).
-2. "variations": An array of **3 natural European Portuguese (PT-PT)** example objects calibrated to ${cefrLevel}, where each object has:
+1. "usageNotePt": A brief, practical, learner-friendly usage note in European Portuguese (PT-PT, calibrated for ${cefrLevel}, 1–2 short sentences: how/when Portuguese speakers use it, any preposition/enclisis pattern to watch).
+2. "usageNoteEn": The equivalent concise usage note in natural English (1–2 sentences).
+3. "usageNoteCs": The equivalent concise usage note in natural Czech (1–2 sentences).
+4. "variations": An array of **3 natural European Portuguese (PT-PT)** example objects calibrated to ${cefrLevel}, where each object has:
    - "grammaticalSubjectAndPerson": declared FIRST (vary grammatical persons naturally across the 3 examples)
    - "sentencePt": the strictly PT-PT sentence matching "grammaticalSubjectAndPerson" and naturally using the chunk
-3. "journalingQuestions": An array of **4 distinct personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, using natural "tu" address ("te/teu/tua" + "tu" verb form), each covering a different everyday angle. (If "firstJournalingQuestion" was provided in the input, keep it as item 1 and generate 3 additional distinct PT-PT questions.)
-4. "sampleAnswerSubjectAndPerson": e.g. "1st person singular (eu)" — declared BEFORE "sample_answer".
-5. "sample_answer": **1 natural personal sample answer** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, matching "sampleAnswerSubjectAndPerson" and directly answering the first question in "journalingQuestions" using the target chunk.
+5. "journalingQuestions": An array of **4 distinct personal journaling questions** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, using natural "tu" address ("te/teu/tua" + "tu" verb form), each covering a different everyday angle. (If "firstJournalingQuestion" was provided in the input, keep it as item 1 and generate 3 additional distinct PT-PT questions.)
+6. "sampleAnswerSubjectAndPerson": e.g. "1st person singular (eu)" — declared BEFORE "sample_answer".
+7. "sample_answer": **1 natural personal sample answer** in strictly European Portuguese (PT-PT), calibrated to ${cefrLevel}, matching "sampleAnswerSubjectAndPerson" and directly answering the first question in "journalingQuestions" using the target chunk.
 
 CHUNKS:
 ${chunkList}
@@ -672,7 +709,9 @@ Return ONLY valid JSON matching this schema:
   "cards": [
     {
       "chunkId": "string (exact id from input)",
+      "usageNotePt": "string",
       "usageNoteEn": "string",
+      "usageNoteCs": "string",
       "variations": [
         {
           "grammaticalSubjectAndPerson": "string",
@@ -698,7 +737,9 @@ Return ONLY valid JSON matching this schema:
   const parsed = parseJsonResponse<{
     cards: Array<{
       chunkId: string;
-      usageNoteEn: string;
+      usageNotePt?: string;
+      usageNoteEn?: string;
+      usageNoteCs?: string;
       variations?: Array<{
         grammaticalSubjectAndPerson?: string;
         sentencePt?: string;
@@ -742,9 +783,16 @@ Return ONLY valid JSON matching this schema:
             .filter(Boolean)
             .slice(0, 3);
 
+      const usageNote = buildLocalizedText(
+        match.usageNotePt,
+        match.usageNoteEn,
+        match.usageNoteCs
+      );
+
       result[chunk.id] = {
         chunkId: chunk.id,
-        usageNoteEn: String(match.usageNoteEn || '').trim(),
+        usageNote,
+        usageNoteEn: String(match.usageNoteEn || match.usageNotePt || '').trim(),
         variationsPt: extractedVariations,
         journalingPromptPt: firstPrompt,
         journalingQuestions: pool,
@@ -1047,7 +1095,9 @@ export async function reviewLearnerSentences(
   Array<{
     id: string;
     status: 'ok' | 'needs_clarification';
+    clarificationQuestion?: LocalizedText;
     clarificationQuestionEn?: string;
+    resolutionNote?: LocalizedText;
     resolutionNoteEn?: string;
   }>
 > {
@@ -1082,20 +1132,18 @@ CRITICAL PEDAGOGICAL RULES (FOLLOW STRICTLY):
 2. **Allow Intentional Advanced Grammar (VERY IMPORTANT):**
    - The learner's selected CEFR level (${cefrLevel}) applies ONLY to AI-generated examples and prompts — NEVER as a restriction on the learner!
    - If the learner correctly uses more advanced grammar than ${cefrLevel} (e.g., pretérito perfeito, pretérito imperfeito, future, conditional, subjunctive, complex clauses, or advanced vocabulary), DO NOT flag it as an error and DO NOT ask them to simplify it to present tense. Mark it "ok"!
-3. **STRICT Socratic / Complete All-Errors-At-Once Feedback (English ONLY — NEVER Reveal the Answer):**
-   - **IDENTIFY ALL ERRORS IN THE SENTENCE AT ONCE (CRITICAL):** Scan the ENTIRE sentence from beginning to end before writing "clarificationQuestionEn". If a sentence contains **multiple issues** (e.g., two missing diacritics, OR a missing accent + a wrong preposition + a PT-BR gerund/clitic error), you MUST point out **ALL of those errors together in this single "clarificationQuestionEn"** so the learner can fix everything in one pass without discovering remaining errors across 2 or 3 extra rounds!
-   - When flagging a sentence ("needs_clarification"), **NEVER give away, write out, or reveal the exact corrected Portuguese word, spelling, accented form, or corrected phrase** in your feedback!
-   - Instead, write a concise, complete Socratic hint in clean plain-text English (no Markdown symbols like ** or *) pointing out for **every error in the sentence**:
-     • What type of error occurred (e.g., missing diacritic/tilde, verb conjugation, preposition choice, gender agreement, PT-PT ongoing-action structure, clitic placement), AND
-     • Roughly where in the sentence to look.
-   - End every "clarificationQuestionEn" with a brief plain-text source attribution, e.g.:
-     "1) Check the missing Portuguese diacritic (tilde) on the negation word; 2) check the preposition after the verb. (Reference: Local Grammar Sources / Portal da Língua Portuguesa)"
+3. **STRICT Socratic / Complete All-Errors-At-Once Feedback (Primary PT-PT + EN & CZ — NEVER Reveal the Answer):**
+   - **IDENTIFY ALL ERRORS IN THE SENTENCE AT ONCE (CRITICAL):** Scan the ENTIRE sentence from beginning to end before writing the hint. If a sentence contains **multiple issues** (e.g., two missing diacritics, OR a missing accent + a wrong preposition + a PT-BR gerund/clitic error), you MUST point out **ALL of those errors together in a single hint** so the learner can fix everything in one pass without discovering remaining errors across 2 or 3 extra rounds!
+   - When flagging a sentence ("needs_clarification"), **NEVER give away, write out, or reveal the exact corrected Portuguese word, spelling, accented form, or corrected phrase** in ANY language version of the hint!
+   - Provide the concise, complete Socratic hint in clean plain text (no Markdown symbols like ** or *) in 3 parallel fields:
+     • "clarificationQuestionPt": clear, learner-friendly European Portuguese (PT-PT, calibrated for ${cefrLevel}) — primary
+     • "clarificationQuestionEn": natural English translation
+     • "clarificationQuestionCs": natural Czech translation
+   - Point out for **every error in the sentence**: what type of error occurred (missing diacritic/tilde, verb conjugation, preposition choice, gender agreement, PT-PT ongoing-action structure, clitic placement) AND roughly where in the sentence to look. Do NOT include any external reference notes, citations, URLs, or "(Ref.: ...)" suffixes.
    - FORBIDDEN (NEVER DO THIS):
      • Do NOT hide a second or third error for a later round — mention all issues in the sentence right away!
-     • Do NOT write: "Change 'nao' to 'não'."
-     • Do NOT write: "It should be 'estou a falar' instead of 'estou falando'."
-     • Do NOT include the corrected Portuguese word anywhere in "clarificationQuestionEn".
-   - When a sentence passes ("ok"), include a very brief 3–8 word positive note in English (e.g. "Natural PT-PT phrasing — ready to go.").
+     • Do NOT write the corrected Portuguese word anywhere in clarificationQuestionPt / clarificationQuestionEn / clarificationQuestionCs.
+   - When a sentence passes ("ok"), include a very brief 3–8 word positive note in PT-PT ("resolutionNotePt", e.g. "Frase natural em PT-PT — pronta a usar."), English ("resolutionNoteEn"), and Czech ("resolutionNoteCs").
 
 LEARNER SENTENCES BATCH (JSON):
 ${batchJson}
@@ -1106,8 +1154,12 @@ Return ONLY valid JSON (no Markdown commentary outside JSON) matching this schem
     {
       "id": "string (exact id from input)",
       "status": "ok" | "needs_clarification",
-      "clarificationQuestionEn": "string (required if needs_clarification, omit or empty if ok)",
-      "resolutionNoteEn": "string (brief note if ok)"
+      "clarificationQuestionPt": "string (required if needs_clarification, omit if ok)",
+      "clarificationQuestionEn": "string (required if needs_clarification, omit if ok)",
+      "clarificationQuestionCs": "string (required if needs_clarification, omit if ok)",
+      "resolutionNotePt": "string (brief note if ok)",
+      "resolutionNoteEn": "string (brief note if ok)",
+      "resolutionNoteCs": "string (brief note if ok)"
     }
   ]
 }
@@ -1125,8 +1177,12 @@ Return ONLY valid JSON (no Markdown commentary outside JSON) matching this schem
     results: Array<{
       id: string;
       status: 'ok' | 'needs_clarification';
+      clarificationQuestionPt?: string;
       clarificationQuestionEn?: string;
+      clarificationQuestionCs?: string;
+      resolutionNotePt?: string;
       resolutionNoteEn?: string;
+      resolutionNoteCs?: string;
     }>;
   }>(extractTextFromResponse(data));
 
@@ -1136,18 +1192,34 @@ Return ONLY valid JSON (no Markdown commentary outside JSON) matching this schem
       return {
         id: item.id,
         status: 'ok' as const,
+        resolutionNote: {
+          'pt-PT': 'Aceite.',
+          en: 'Accepted.',
+          cs: 'Přijato.',
+        },
         resolutionNoteEn: 'Accepted.',
       };
     }
+
+    const clean = (val?: string) => (val ? stripMarkdownFormatting(val) : undefined);
+    const clarificationQuestion = buildLocalizedText(
+      clean(found.clarificationQuestionPt),
+      clean(found.clarificationQuestionEn),
+      clean(found.clarificationQuestionCs)
+    );
+    const resolutionNote = buildLocalizedText(
+      clean(found.resolutionNotePt),
+      clean(found.resolutionNoteEn),
+      clean(found.resolutionNoteCs)
+    );
+
     return {
       id: item.id,
       status: found.status === 'needs_clarification' ? 'needs_clarification' : 'ok',
-      clarificationQuestionEn: found.clarificationQuestionEn
-        ? stripMarkdownFormatting(found.clarificationQuestionEn)
-        : undefined,
-      resolutionNoteEn: found.resolutionNoteEn
-        ? stripMarkdownFormatting(found.resolutionNoteEn)
-        : undefined,
+      clarificationQuestion,
+      clarificationQuestionEn: clean(found.clarificationQuestionEn) || clean(found.clarificationQuestionPt),
+      resolutionNote,
+      resolutionNoteEn: clean(found.resolutionNoteEn) || clean(found.resolutionNotePt),
     };
   });
 }
@@ -1176,6 +1248,7 @@ export async function recheckFlaggedSentencesBatch(
     id: string;
     resolved: boolean;
     updatedSentence: string;
+    feedback?: LocalizedText;
     feedbackEn: string;
   }>
 > {
@@ -1193,12 +1266,12 @@ Re-evaluate ALL flagged European Portuguese (PT-PT) sentences in the JSON array 
 RULES:
 1. Remember: CEFR level (${cefrLevel}) does NOT restrict the learner's grammar. Never reject valid past/future/subjunctive or advanced PT-PT grammar.
 2. Check strictly for Portuguese diacritics (~, ´, ^, \`, ç) as well as PT-PT norms and clarity. Do NOT mark "resolved": true if a missing/wrong Portuguese diacritic (e.g., "nao" instead of "não") is still unfixed in "learnerRevisionOrReply".
-3. If "learnerRevisionOrReply" is a revised PT-PT sentence that is now clear, uses proper diacritics, and is valid PT-PT (even with minor stylistic imperfections), set "resolved": true, set "updatedSentence" to that revised PT-PT sentence, and write a brief, encouraging plain-text English confirmation in "feedbackEn".
-4. If the learner clarified their intended meaning in English and their sentence actually makes sense in PT-PT (with correct diacritics), set "resolved": true, keep "updatedSentence" as their PT-PT sentence, and confirm in English.
+3. If "learnerRevisionOrReply" is a revised PT-PT sentence that is now clear, uses proper diacritics, and is valid PT-PT (even with minor stylistic imperfections), set "resolved": true, set "updatedSentence" to that revised PT-PT sentence, and write a brief, encouraging plain-text confirmation in "feedbackPt" (clear learner-friendly PT-PT), "feedbackEn" (English), and "feedbackCs" (Czech).
+4. If the learner clarified their intended meaning and their sentence actually makes sense in PT-PT (with correct diacritics), set "resolved": true, keep "updatedSentence" as their PT-PT sentence, and confirm in PT-PT, English, and Czech.
 5. If any error(s) or missing diacritic(s) still remain:
-   - If "priorUserAttempts" is 0 (their FIRST revision attempt), stay Socratic: set "resolved": false, keep "updatedSentence" as their latest PT-PT attempt, and point out **ALL remaining errors in that sentence at once** in clean plain-text English WITHOUT revealing the exact corrected words yet, ending with a brief source note like "(Reference: Local Grammar Sources / Infopédia PT-PT)".
-   - If "priorUserAttempts" >= 1 (2nd+ attempt) or they explicitly asked for the correction, you may provide the natural PT-PT phrasing as "updatedSentence" and set "resolved": true with a brief plain-text English explanation plus "(Reference: ...)".
-6. PLAIN TEXT ONLY in "feedbackEn" (no Markdown **, *, __, or #).
+   - If "priorUserAttempts" is 0 (their FIRST revision attempt), stay Socratic: set "resolved": false, keep "updatedSentence" as their latest PT-PT attempt, and point out **ALL remaining errors in that sentence at once** in clean plain text ("feedbackPt", "feedbackEn", "feedbackCs") WITHOUT revealing the exact corrected words yet. Do NOT include any "(Ref.: ...)" or source citations.
+   - If "priorUserAttempts" >= 1 (2nd+ attempt) or they explicitly asked for the correction, you may provide the natural PT-PT phrasing as "updatedSentence" and set "resolved": true with a brief plain-text explanation in "feedbackPt", "feedbackEn", and "feedbackCs" (no "(Ref.: ...)" or source citations).
+6. PLAIN TEXT ONLY in "feedbackPt", "feedbackEn", "feedbackCs" (no Markdown **, *, __, or #).
 
 FLAGGED SENTENCES BATCH (JSON):
 ${batchJson}
@@ -1210,7 +1283,9 @@ Return ONLY valid JSON matching this schema:
       "id": "string (exact id from input)",
       "resolved": boolean,
       "updatedSentence": "string (the PT-PT sentence)",
-      "feedbackEn": "string (short plain-text English response)"
+      "feedbackPt": "string (short plain-text learner-friendly PT-PT response)",
+      "feedbackEn": "string (short plain-text English response)",
+      "feedbackCs": "string (short plain-text Czech response)"
     }
   ]
 }
@@ -1229,7 +1304,9 @@ Return ONLY valid JSON matching this schema:
       id: string;
       resolved: boolean;
       updatedSentence: string;
-      feedbackEn: string;
+      feedbackPt?: string;
+      feedbackEn?: string;
+      feedbackCs?: string;
     }>;
   }>(extractTextFromResponse(data));
 
@@ -1240,94 +1317,30 @@ Return ONLY valid JSON matching this schema:
         id: item.id,
         resolved: false,
         updatedSentence: item.learnerRevisionOrReply || item.originalSentence,
+        feedback: {
+          'pt-PT': 'Não foi possível verificar esta frase neste lote. Tenta novamente ou mantém a tua frase original.',
+          en: 'Could not verify this sentence in the batch. Please try again or keep your original sentence.',
+          cs: 'Tuto větu se nepodařilo v dávce ověřit. Zkus to znovu nebo ponech původní větu.',
+        },
         feedbackEn: 'Could not verify this sentence in the batch. Please try again or keep your original sentence.',
       };
     }
+    const clean = (val?: string) => (val ? stripMarkdownFormatting(String(val).trim()) : undefined);
+    const feedback = buildLocalizedText(
+      clean(found.feedbackPt),
+      clean(found.feedbackEn),
+      clean(found.feedbackCs)
+    );
     return {
       id: item.id,
       resolved: Boolean(found.resolved),
       updatedSentence: String(
         found.updatedSentence || item.learnerRevisionOrReply || item.originalSentence
       ).trim(),
-      feedbackEn: stripMarkdownFormatting(String(found.feedbackEn || 'Updated!').trim()),
+      feedback,
+      feedbackEn: clean(found.feedbackEn) || clean(found.feedbackPt) || 'Updated!',
     };
   });
-}
-
-/**
- * Step 3: Process the learner's Socratic reply to a flagged sentence.
- */
-export async function resolveSentenceClarification(
-  settings: AppSettings,
-  chunk: ExtractedChunk,
-  sentence: ReviewedSentence,
-  userReply: string,
-  cefrLevel: CefrLevel,
-  customRules: CustomExtractionRule[] = [],
-  grammarSources: GrammarSourceFile[] = []
-): Promise<{
-  resolved: boolean;
-  updatedSentence: string;
-  feedbackEn: string;
-}> {
-  const groundingContext = buildGroundingContext(grammarSources, customRules);
-  const pdfParts = buildPdfInlineParts(grammarSources);
-
-  const transcript = sentence.history
-    .map((m) => `${m.role === 'ai' ? 'Tutor' : 'Learner'}: ${m.text}`)
-    .join('\n');
-
-  const prompt = `
-${PT_PT_SYSTEM_RULES}
-${groundingContext}
-
-TASK:
-You are having a brief Socratic clarification exchange in English with a European Portuguese (PT-PT) learner.
-
-Context:
-- Target PT-PT chunk: "${chunk.chunk}" (${chunk.explanationEn})
-- Learner's current sentence: "${sentence.currentText}"
-- Conversation so far:
-${transcript}
-- Learner's new reply: "${userReply}"
-
-RULES:
-1. Remember: CEFR level (${cefrLevel}) does NOT restrict the learner's grammar. Never reject valid past/future/subjunctive or advanced PT-PT grammar.
-2. Check strictly for Portuguese diacritics (~, ´, ^, \`, ç) as well as PT-PT norms and clarity. Do NOT mark "resolved": true if a missing/wrong Portuguese diacritic (e.g., "nao" instead of "não") is still unfixed in the learner's revised sentence.
-3. If the learner wrote a revised PT-PT sentence that is now clear, uses proper diacritics, and is valid PT-PT (even with minor stylistic imperfections), set "resolved": true, set "updatedSentence" to their revised PT-PT sentence, and write a brief, encouraging plain-text English confirmation in "feedbackEn".
-4. If the learner explained their intended meaning in English and their original sentence actually makes sense in PT-PT (with correct diacritics) for that meaning, set "resolved": true, keep "updatedSentence" as their sentence, and confirm in English.
-5. If an error or missing diacritic still remains:
-   - On their FIRST follow-up reply, stay Socratic: set "resolved": false, keep "updatedSentence" as their latest PT-PT attempt, and give ONE more focused minimal hint in clean plain-text English WITHOUT revealing the exact corrected word yet (unless they explicitly asked for the answer), ending with a brief plain-text source note like "(Reference: Local Grammar Sources / Infopédia PT-PT)".
-   - If this is already their 2nd+ reply (or they explicitly asked for the correction), you may provide the natural PT-PT phrasing as "updatedSentence" and set "resolved": true with a brief plain-text English explanation of why it works plus "(Reference: ...)".
-6. PLAIN TEXT ONLY in "feedbackEn" (no Markdown **, *, __, or #).
-
-Return ONLY valid JSON:
-{
-  "resolved": boolean,
-  "updatedSentence": "string (the PT-PT sentence)",
-  "feedbackEn": "string (short plain-text English response)"
-}
-`;
-
-  const data = await callGemini(settings, settings.textModel, {
-    contents: [{ role: 'user', parts: [...pdfParts, { text: prompt }] }],
-    generationConfig: {
-      temperature: 0.25,
-      responseMimeType: 'application/json',
-    },
-  });
-
-  const parsed = parseJsonResponse<{
-    resolved: boolean;
-    updatedSentence: string;
-    feedbackEn: string;
-  }>(extractTextFromResponse(data));
-
-  return {
-    resolved: Boolean(parsed.resolved),
-    updatedSentence: String(parsed.updatedSentence || sentence.currentText).trim(),
-    feedbackEn: stripMarkdownFormatting(String(parsed.feedbackEn || 'Updated!').trim()),
-  };
 }
 
 /**
@@ -1347,6 +1360,7 @@ export async function askAboutCorrection(
 ): Promise<string> {
   const { chunkText, userSentence, tutorHint, history, question } = params;
   const recentHistory = history.slice(-6);
+  const preferredLangName = getExplanationLanguageName(settings.explanationLanguage);
 
   const systemText = `
 ${PT_PT_SYSTEM_RULES}
@@ -1356,10 +1370,11 @@ You are a concise, Socratic European Portuguese (PT-PT) tutor helping a learner 
 - Target PT-PT Chunk: "${chunkText}"
 - Learner's Sentence: "${userSentence}"
 - Tutor Hint: "${tutorHint}"
+- Preferred Explanation Language: ${preferredLangName}
 
 RESPONSE RULES:
 1. Explain the underlying European Portuguese (PT-PT) grammar, diacritic, or usage rule clearly and Socratically without handing over the full rewritten sentence immediately — unless the learner explicitly asks to verify a specific alternative wording.
-2. Reply concisely in English by default — OR in natural Czech if the learner writes their question in Czech.
+2. Reply concisely in clear, learner-friendly ${preferredLangName} — UNLESS the learner explicitly writes their question in a different language (e.g., English or Czech), in which case match the learner's language naturally.
 3. Strictly follow European Portuguese (PT-PT) norms (never Brazilian Portuguese). Do NOT penalize valid advanced tenses or grammar.
 4. PLAIN TEXT ONLY: Never use Markdown symbols (**, *, __, #, backticks).
 `.trim();
@@ -1389,109 +1404,7 @@ RESPONSE RULES:
 }
 
 /**
- * Step 4: Generate Clean Shadowing Guide (european-portuguese.info syllable-dot format
- * with **stressed** syllables + / pauses + Lisbon PT-PT IPA).
- */
-export async function generateShadowingGuides(
-  settings: AppSettings,
-  selections: Array<{
-    chunkId: string;
-    sentenceId: string;
-    sentence: string;
-  }>
-): Promise<ShadowingItem[]> {
-  const inputList = selections
-    .map((s, i) => `${i + 1}. chunkId="${s.chunkId}" | sentenceId="${s.sentenceId}" | sentence="${s.sentence}"`)
-    .join('\n');
-
-  const prompt = `
-${PT_PT_SYSTEM_RULES}
-
-EUROPEAN PORTUGUESE (LISBON STANDARD) PHONETIC & IPA RULES (ANCHORED TO https://european-portuguese.info/):
-1. STRICT UNSTRESSED VOWEL REDUCTION (NEVER use open Brazilian [a], [e], [o] in unstressed positions):
-   - Unstressed "o" (and unstressed "u") -> [u] (e.g., "como" -> /ˈkomu/, "bonito" -> /buˈnitu/, "o" -> /u/).
-   - Unstressed "e" -> [ɨ] or elided/dropped at word end in natural Lisbon speech (e.g., "pequeno" -> /pɨˈkenu/, "de" -> /dɨ/, "que" -> /kɨ/, "tarde" -> /ˈtaɾdɨ/; initial "es-/en-" as in "estou" -> /ʃˈto/ or /ɨʃˈto/).
-   - Unstressed "a" -> [ɐ] (e.g., "casa" -> /ˈkazɐ/, "falar" -> /fɐˈlaɾ/, "para" -> /pɐˈɾɐ/ or /ˈpɐɾɐ/).
-2. CODA SIBILANTS ("s" / "z" AT SYLLABLE OR WORD END) & CROSS-WORD SANDHI:
-   - Before a VOICELESS consonant (p, t, k, f, s, ʃ) or before a PAUSE (| or end of sentence) -> [ʃ] (e.g., "três pastas" -> /ˈtɾeʃ ˈpaʃtɐʃ/).
-   - Before a VOICED consonant (b, d, g, v, z, ʒ, m, n, l, ʎ, ɾ, ʀ) -> [ʒ] (e.g., "os dias" -> /uʒ ˈdiɐʃ/, "mesmo" -> /ˈmeʒmu/).
-   - Intervocalic single "s"/"z" OR word-final "s"/"z" linked directly to a following word-initial VOWEL (within the same thought group without a pause) -> [z] (e.g., "os amigos" -> /uz ɐˈmiguʃ/).
-3. NASALS, PALATALS, LIQUIDS & PRIMARY STRESS:
-   - Nasal diphthongs: "-ão" -> [ɐ̃w̃] (e.g., "não" -> /nɐ̃w̃/ or /ˈnɐ̃w̃/, "coração" -> /kuɾɐˈsɐ̃w̃/); word-final "-em" / "-ens" -> [ɐ̃j̃] / [ɐ̃j̃ʃ] (e.g., "bem" -> /ˈbɐ̃j̃/, "também" -> /tɐ̃ˈbɐ̃j̃/, "viagens" -> /viˈaʒɐ̃j̃ʃ/); "-ões" -> [õj̃ʃ].
-   - Palatals: "lh" -> [ʎ] (e.g., "trabalho" -> /tɾɐˈbaʎu/), "nh" -> [ɲ] (e.g., "amanhã" -> /ɐmɐˈɲɐ̃/).
-   - Rhotics & lateral: single intervocalic/coda "r" -> [ɾ], initial "r" / "rr" -> [ʀ], syllable-final dark "l" -> [ɫ].
-   - Primary word stress: place "ˈ" IMMEDIATELY BEFORE the stressed syllable of every stressed word (e.g., /liʒˈboɐ/, /pẽˈsaɾ/). Mark thought-group pauses in IPA with " | " matching the " / " pauses in the text.
-
-TASK:
-Create a clean, distraction-free European Portuguese (Lisbon standard PT-PT) Shadowing Guide for each of the following personal sentences, formatted in the clean syllable-by-syllable style of https://european-portuguese.info/.
-
-For EACH sentence, produce ONLY:
-1. "markedSentence":
-   - Output clean plain text in the european-portuguese.info style: keep the exact wording and punctuation (commas, periods, question marks, exclamation marks), **NEVER use ALL CAPS**, and **NEVER output any HTML tags** (no <u>, <span>, <b>, etc.).
-   - Split EVERY multi-syllable word into its European Portuguese syllables separated by a dot "." (e.g., "o.lha", "pa.ra", "es.**tou**", "pen.**sar**", "Lis.**bo**.a", "pe.**que**.no", "a.**in**.da", "tra.**ba**.lho", "in.**crí**.vel"). Single-syllable words ("o", "de", "**há**", "**pôr**", "**sol**", "**trás**") have no internal syllable dot.
-   - Wrap ONLY the **primary stressed syllable** of EVERY stressed word in double asterisks \`**syllable**\`, placing syllable dots OUTSIDE the \`**...**\` markers — for example:
-     "o.lha pa.ra **trás**, / **há** o **pôr** de **sol** in.**crí**.vel."
-     "eu es.**tou** a pen.**sar** / em **ir** a Lis.**bo**.a, / mas a.**in**.da não **sei** / a que **ho**.ras."
-   - Leave unstressed function words (articles "o, a, os, as, um, u.ma", unstressed prepositions/contractions "de, do, da, em, no, na, por, pe.lo, pa.ra, com", conjunctions "e, que, mas, se", and unstressed clitic pronouns "me, te, se, lhe, nos", including hyphenated enclitics like "**sin**.to-me") WITHOUT \`**...**\`, while still separating multi-syllable ones with "." (e.g., "pa.ra", "u.ma", "pe.lo").
-   - CRITICAL FOR LONG OR MULTI-CLAUSE SENTENCES: Put \`**...**\` around the stressed syllable of EVERY stressed word in EVERY clause from start to finish — NEVER leave any clause without \`**...**\` markers!
-   - Mark natural thought-group pauses using " / " (spaced forward slash).
-2. "ipa":
-   - Accurate European Portuguese (Lisbon standard) IPA transcription enclosed in /.../ strictly following the european-portuguese.info rules above (e.g., "/ew ʃˈto ɐ pẽˈsaɾ | ɐ̃j̃ ˈiɾ ɐ liʒˈboɐ | mɐʒ ɐˈĩdɐ nɐ̃w̃ ˈsɐj | ɐ kɨ ˈɔɾɐʃ/").
-
-Do NOT include any phonetic theory, tips, or explanations.
-
-SENTENCES:
-${inputList}
-
-Return ONLY valid JSON:
-{
-  "guides": [
-    {
-      "chunkId": "string",
-      "sentenceId": "string",
-      "markedSentence": "string",
-      "ipa": "string"
-    }
-  ]
-}
-`;
-
-  const data = await callGemini(settings, settings.textModel, {
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: 0.15,
-      responseMimeType: 'application/json',
-    },
-  });
-
-  const parsed = parseJsonResponse<{
-    guides: Array<{
-      chunkId?: string;
-      sentenceId?: string;
-      markedSentence?: string;
-      markedHtml?: string;
-      ipa?: string;
-    }>;
-  }>(extractTextFromResponse(data));
-
-  return selections.map((sel, idx) => {
-    const found =
-      parsed.guides?.find((g) => g.sentenceId === sel.sentenceId || g.chunkId === sel.chunkId) ||
-      parsed.guides?.[idx];
-    const ipa = (found?.ipa || '').trim() || '/.../';
-    const rawMarked = (found?.markedSentence || found?.markedHtml || '').trim() || sel.sentence;
-    return {
-      chunkId: sel.chunkId,
-      sentenceId: sel.sentenceId,
-      plainSentence: sel.sentence,
-      markedSentence: normalizeShadowingMarkedText(rawMarked),
-      ipa,
-    };
-  });
-}
-
-/**
- * Step 5 (Tier 2 Audio): Synthesize ALL drill sentences in ONE SINGLE Gemini TTS API call
+ * Step 4: Synthesize ALL drill sentences in ONE SINGLE Gemini TTS API call
  * (gemini-2.5-flash-preview-tts), leaving clean ~1-second silent pauses between sentences so
  * the client audio engine can split them and insert comfortable repetition silence pauses.
  */
@@ -1502,7 +1415,7 @@ export async function synthesizePtPtBatchDrill(
 ): Promise<{ base64Data: string; mimeType: string }> {
   const paceInstruction =
     speedMode === 'slow'
-      ? 'Speak slowly and clearly (around 0.85x speed) with crisp, deliberate Lisbon European Portuguese (pt-PT) pronunciation suitable for shadowing practice.'
+      ? 'Speak slowly and clearly (around 0.85x speed) with crisp, deliberate Lisbon European Portuguese (pt-PT) pronunciation suitable for audio drill practice.'
       : 'Speak at a natural, clear conversational Lisbon European Portuguese (pt-PT) pace (1.0x–1.05x natural everyday rhythm).';
 
   const joinedSentences = sentences.map((s) => s.trim()).filter(Boolean).join('\n\n');
@@ -1514,57 +1427,6 @@ IMPORTANT AUDIO PACING RULES:
 - Do NOT say numbers, labels, intros, transitions, or commentary — speak ONLY the exact Portuguese sentences below in order:
 
 ${joinedSentences}`;
-
-  const data = await callGemini(settings, settings.ttsModel, {
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: ttsPrompt }],
-      },
-    ],
-    generationConfig: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: {
-            voiceName: settings.ttsVoice || 'Kore',
-          },
-        },
-      },
-    },
-  });
-
-  const parts = data.candidates?.[0]?.content?.parts || [];
-  const audioPart = parts.find((p) => p.inlineData?.data);
-
-  if (!audioPart?.inlineData?.data) {
-    throw new Error(
-      'Gemini TTS did not return audio data. Check your API key permissions and TTS model name in Settings.'
-    );
-  }
-
-  return {
-    base64Data: audioPart.inlineData.data,
-    mimeType: audioPart.inlineData.mimeType || 'audio/L16;codec=pcm;rate=24000',
-  };
-}
-
-/**
- * Step 5: Synthesize European Portuguese (PT-PT) speech via Gemini TTS (gemini-2.5-flash-preview-tts).
- */
-export async function synthesizePtPtSpeech(
-  settings: AppSettings,
-  sentence: string,
-  speedMode: AudioSpeedMode
-): Promise<{ base64Data: string; mimeType: string }> {
-  const paceInstruction =
-    speedMode === 'slow'
-      ? 'Speak slowly and clearly (around 0.85x speed) with crisp, deliberate Lisbon European Portuguese (pt-PT) pronunciation suitable for shadowing practice.'
-      : 'Speak at a natural, brisk conversational Lisbon European Portuguese (pt-PT) pace (1.0x–1.1x natural everyday rhythm).';
-
-  const ttsPrompt = `Read the following sentence aloud as a native speaker from Lisbon, Portugal (strictly European Portuguese, pt-PT accent — NEVER Brazilian Portuguese). ${paceInstruction} Output ONLY the spoken sentence itself with no introduction, no commentary, and no extra words:
-
-${sentence}`;
 
   const data = await callGemini(settings, settings.ttsModel, {
     contents: [

@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createClient } from '@supabase/supabase-js';
 
 const LANGUAGETOOL_ENDPOINT = 'https://api.languagetool.org/v2/check';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -327,25 +326,29 @@ export default async function handler(
       return;
     }
 
-    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
+    const restUrl = `${supabaseUrl.replace(/\/+$/, '')}/rest/v1/learned_rules`;
+    const insertResp = await fetch(restUrl, {
+      method: 'POST',
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
       },
+      body: JSON.stringify({
+        rule_summary: verdict.ruleSummary,
+        bad_example: originalSentence,
+        good_example: correctedSentence,
+      }),
     });
 
-    const { error: dbError } = await supabaseAdmin.from('learned_rules').insert({
-      rule_summary: verdict.ruleSummary,
-      bad_example: originalSentence,
-      good_example: correctedSentence,
-    });
-
-    if (dbError) {
+    if (!insertResp.ok) {
+      const errBody = (await insertResp.json().catch(() => ({}))) as { message?: string };
       sendJson(res, 200, {
         ok: false,
         isValidCorrection: true,
         savedToSharedDb: false,
-        reason: dbError.message,
+        reason: errBody.message || `Supabase insert HTTP ${insertResp.status}`,
       });
       return;
     }

@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowBigUp, Check } from 'lucide-react';
 
-const LOWERCASE_CHARS = ['á', 'à', 'â', 'ã', 'ç', 'é', 'ê', 'í', 'ó', 'ô', 'õ', 'ú'];
-const UPPERCASE_CHARS = ['Á', 'À', 'Â', 'Ã', 'Ç', 'É', 'Ê', 'Í', 'Ó', 'Ô', 'Õ', 'Ú'];
+const LOWERCASE_CHARS = ['á', 'â', 'ã', 'à', 'ç', 'é', 'ê', 'í', 'ó', 'ô', 'õ', 'ú'];
+const UPPERCASE_CHARS = ['Á', 'Â', 'Ã', 'À', 'Ç', 'É', 'Ê', 'Í', 'Ó', 'Ô', 'Õ', 'Ú'];
 
-type EditableField = HTMLInputElement | HTMLTextAreaElement;
+export type EditableField = HTMLInputElement | HTMLTextAreaElement;
 
 function isEditableTextField(el: Element | null): el is EditableField {
   if (!el) return false;
@@ -51,23 +51,28 @@ function insertCharIntoField(field: EditableField, char: string): boolean {
   }
 }
 
-export const DiacriticsBar: React.FC = () => {
+interface ContextualDiacriticsProps {
+  /** Ref or getter pointing to the target input/textarea element */
+  getTarget: () => EditableField | null;
+  /** Layout variant for positioning the trigger button inside the field wrapper */
+  variant?: 'input' | 'textarea';
+  disabled?: boolean;
+  children: React.ReactNode;
+}
+
+export const ContextualDiacritics: React.FC<ContextualDiacriticsProps> = ({
+  getTarget,
+  variant = 'textarea',
+  disabled = false,
+  children,
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
   const [isUppercase, setIsUppercase] = useState(false);
   const [toastChar, setToastChar] = useState<string | null>(null);
-  const lastFocusedRef = useRef<EditableField | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const handleFocusIn = (event: FocusEvent) => {
-      const target = event.target as Element | null;
-      if (isEditableTextField(target)) {
-        lastFocusedRef.current = target;
-      }
-    };
-
-    document.addEventListener('focusin', handleFocusIn, true);
     return () => {
-      document.removeEventListener('focusin', handleFocusIn, true);
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -77,24 +82,11 @@ export const DiacriticsBar: React.FC = () => {
   const chars = isUppercase ? UPPERCASE_CHARS : LOWERCASE_CHARS;
 
   const handleCharClick = (char: string) => {
-    const activeEl = document.activeElement;
-    let targetField: EditableField | null = null;
-
-    if (isEditableTextField(activeEl)) {
-      targetField = activeEl;
-    } else if (
-      lastFocusedRef.current &&
-      lastFocusedRef.current.isConnected &&
-      isEditableTextField(lastFocusedRef.current)
-    ) {
-      targetField = lastFocusedRef.current;
-    }
-
-    if (targetField) {
+    const targetField = getTarget();
+    if (targetField && isEditableTextField(targetField)) {
       insertCharIntoField(targetField, char);
     }
 
-    // Simultaneously copy to clipboard
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(char).catch(() => {});
     }
@@ -105,52 +97,68 @@ export const DiacriticsBar: React.FC = () => {
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToastChar(null);
-    }, 1400);
+    }, 1100);
   };
 
   return (
-    <div className="diacritics-bar-wrap" role="region" aria-label="Portuguese special characters">
-      <div className="diacritics-bar">
-        <span className="diacritics-label">PT-PT Accents</span>
+    <div className={`diacritics-field-wrap diacritics-field-${variant}`}>
+      <div className="diacritics-input-shell">
+        {children}
+        <button
+          type="button"
+          className={`diacritics-trigger-btn ${isOpen ? 'active' : ''}`}
+          disabled={disabled}
+          aria-expanded={isOpen}
+          aria-label="Toggle Portuguese special characters"
+          title="Portuguese accents (á, â, ã, ç...)"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setIsOpen((prev) => !prev)}
+        >
+          ãç
+        </button>
+      </div>
 
-        <div className="diacritics-keys" role="group" aria-label="Insert or copy Portuguese accented characters">
-          {chars.map((char) => (
+      {isOpen && (
+        <div
+          className="diacritics-inline-toolbar"
+          role="toolbar"
+          aria-label="Portuguese special characters"
+        >
+          <div className="diacritics-keys">
+            {chars.map((char) => (
+              <button
+                key={char}
+                type="button"
+                className="diacritic-key"
+                title={`Insert "${char}"`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleCharClick(char)}
+              >
+                {char}
+              </button>
+            ))}
+
             <button
-              key={char}
               type="button"
-              className="diacritic-key"
-              title={`Insert "${char}" at cursor (and copy)`}
+              className={`diacritic-shift-btn ${isUppercase ? 'active' : ''}`}
+              aria-pressed={isUppercase}
+              title="Toggle uppercase / lowercase"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => handleCharClick(char)}
+              onClick={() => setIsUppercase((prev) => !prev)}
             >
-              {char}
+              <ArrowBigUp size={13} strokeWidth={2.2} />
+              Shift
             </button>
-          ))}
+          </div>
 
-          <button
-            type="button"
-            className={`diacritic-shift-btn ${isUppercase ? 'active' : ''}`}
-            aria-pressed={isUppercase}
-            title="Toggle lowercase / uppercase Portuguese accents"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setIsUppercase((prev) => !prev)}
-          >
-            <ArrowBigUp size={14} strokeWidth={2.2} />
-            Shift / CAPS
-          </button>
-        </div>
-
-        <div className="diacritics-status" aria-live="polite">
-          {toastChar ? (
-            <span className="diacritics-toast">
-              <Check size={12} strokeWidth={2.8} />
-              Copied &ldquo;{toastChar}&rdquo;
+          {toastChar && (
+            <span className="diacritics-toast" aria-live="polite">
+              <Check size={11} strokeWidth={2.8} />
+              {toastChar}
             </span>
-          ) : (
-            <span className="diacritics-hint">Click to insert at cursor &amp; copy</span>
           )}
         </div>
-      </div>
+      )}
     </div>
   );
 };

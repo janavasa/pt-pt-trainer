@@ -5,6 +5,7 @@ import path from 'node:path';
 import { defineConfig, loadEnv, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import reportMistakeHandler from './api/report-mistake';
+import learnedRulesHandler from './api/learned-rules';
 
 interface LocalGrammarFilePayload {
   id: string;
@@ -153,7 +154,7 @@ function reportMistakeApiPlugin(envVars: Record<string, string>): Plugin {
   }) => {
     middlewares.use((req, res, next) => {
       const pathname = (req.url || '').split('?')[0];
-      if (pathname !== '/api/report-mistake') {
+      if (pathname !== '/api/report-mistake' && pathname !== '/api/learned-rules') {
         next();
         return;
       }
@@ -162,6 +163,10 @@ function reportMistakeApiPlugin(envVars: Record<string, string>): Plugin {
         if (process.env[k] === undefined) {
           process.env[k] = v;
         }
+      }
+      if (pathname === '/api/learned-rules') {
+        void learnedRulesHandler(req, res);
+        return;
       }
       void reportMistakeHandler(req, res);
     });

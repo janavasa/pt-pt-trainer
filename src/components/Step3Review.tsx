@@ -11,16 +11,16 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
-  Square,
-  Volume2,
 } from 'lucide-react';
 import {
   AppSettings,
   CefrLevel,
   ChunkChatMessage,
   CustomExtractionRule,
+  ExplanationLanguage,
   ExtractedChunk,
   GrammarSourceFile,
+  LocalizedText,
   ReviewedSentence,
 } from '../types';
 import {
@@ -30,11 +30,14 @@ import {
   reviewLearnerSentences,
   SentenceForReviewInput,
 } from '../services/gemini';
+import { getLocalizedText } from '../utils/localization';
 import {
   parseLearnerSentences,
   stripMarkdownFormatting,
+  stripReferenceCitations,
 } from '../utils/sentences';
-import { speakPtPtInstant, stopPtPtWebSpeech } from '../utils/webSpeech';
+import { ExplanationLangToggle } from './ExplanationLangToggle';
+import { ContextualDiacritics } from './DiacriticsBar';
 
 interface Step3ReviewProps {
   settings: AppSettings;
@@ -55,14 +58,16 @@ interface Step3ReviewProps {
   onUpdateReviewChat: (sentenceId: string, messages: ChunkChatMessage[]) => void;
   onSelectFavoriteSentence: (chunkId: string, sentenceId: string) => void;
   onBack: () => void;
-  onGenerateShadowing: () => void;
+  onProceedToAudioDrill: () => void;
   onOpenSettings: () => void;
 }
 
 type BatchReviewResultItem = {
   id: string;
   status: 'ok' | 'needs_clarification';
+  clarificationQuestion?: LocalizedText;
   clarificationQuestionEn?: string;
+  resolutionNote?: LocalizedText;
   resolutionNoteEn?: string;
 };
 
@@ -88,7 +93,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
   onUpdateReviewChat,
   onSelectFavoriteSentence,
   onBack,
-  onGenerateShadowing,
+  onProceedToAudioDrill,
   onOpenSettings,
 }) => {
   const safeDraftsByChunk = draftsByChunk || {};
@@ -96,6 +101,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
   const safeReviewedSentences = Array.isArray(reviewedSentences) ? reviewedSentences : [];
   const safeReviewChats = reviewChatsBySentenceId || {};
   const safeSelectedFavorites = selectedSentenceByChunk || {};
+  const [sentenceLangs, setSentenceLangs] = useState<Record<string, ExplanationLanguage>>({});
 
   const currentDraftSnapshot = useMemo(() => {
     const snap: Record<string, string> = {};
@@ -158,8 +164,8 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
   const [sendingChatBySentence, setSendingChatBySentence] = useState<Record<string, boolean>>({});
   const [cooldownBySentence, setCooldownBySentence] = useState<Record<string, boolean>>({});
   const [chatErrorBySentence, setChatErrorBySentence] = useState<Record<string, string | null>>({});
-  const [speakingSentenceId, setSpeakingSentenceId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const revisionTextareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const chatScrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const lastAutoAttemptKeyRef = useRef<string | null>(null);
   const lastChatSentAtRef = useRef<Record<string, number>>({});
@@ -167,7 +173,6 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
 
   useEffect(() => {
     return () => {
-      stopPtPtWebSpeech();
       Object.values(cooldownTimersRef.current).forEach((timerId) => window.clearTimeout(timerId));
     };
   }, []);
@@ -192,19 +197,37 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
     const nextSentences: ReviewedSentence[] = baseSentences.map((s) => {
       const res = results.find((r) => r.id === s.id);
       const flagged = res?.status === 'needs_clarification';
-      const hint =
+      const defaultHint: LocalizedText = {
+        'pt-PT': 'Verifica esta frase quanto à gramática ou aos acentos em português europeu (PT-PT).',
+        en: 'Check this sentence for European Portuguese (PT-PT) grammar or diacritics.',
+        cs: 'Zkontroluj v této větě gramatiku nebo diakritiku v evropské portugalštině (PT-PT).',
+      };
+      const defaultOk: LocalizedText = {
+        'pt-PT': 'Frase natural em PT-PT — pronta a usar.',
+        en: 'Natural PT-PT phrasing — ready to go.',
+        cs: 'Přirozená formulace v PT-PT — připraveno.',
+      };
+      const hintLocalized = res?.clarificationQuestion || defaultHint;
+      const hintFallback =
         res?.clarificationQuestionEn ||
-        'Check this sentence for European Portuguese (PT-PT) grammar or diacritics.';
+        hintLocalized['pt-PT'] ||
+        defaultHint.en ||
+        '';
+      const noteLocalized = res?.resolutionNote || defaultOk;
 
       return {
         ...s,
         originalText: s.currentText,
         status: flagged ? 'needs_clarification' : 'ok',
-        clarificationQuestionEn: flagged ? hint : undefined,
+        clarificationQuestion: flagged ? hintLocalized : undefined,
+        clarificationQuestionEn: flagged ? hintFallback : undefined,
+        resolutionNote: !flagged ? noteLocalized : undefined,
         resolutionNoteEn: !flagged
-          ? res?.resolutionNoteEn || 'Natural PT-PT phrasing — ready to go.'
+          ? res?.resolutionNoteEn || noteLocalized['pt-PT'] || defaultOk.en
           : undefined,
-        history: flagged ? [{ role: 'ai', text: hint }] : [],
+        history: flagged
+          ? [{ role: 'ai', text: hintFallback, localizedText: hintLocalized }]
+          : [],
       };
     });
 
@@ -310,23 +333,6 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsAutoReview, autoReviewKey]);
-
-  const handleListenInstant = (sentenceId: string, text: string) => {
-    if (speakingSentenceId === sentenceId) {
-      stopPtPtWebSpeech();
-      setSpeakingSentenceId(null);
-      return;
-    }
-    setSpeakingSentenceId(sentenceId);
-    speakPtPtInstant(text, {
-      speedMode: 'natural',
-      onEnd: () => setSpeakingSentenceId((prev) => (prev === sentenceId ? null : prev)),
-      onError: (msg) => {
-        setError(msg);
-        setSpeakingSentenceId(null);
-      },
-    });
-  };
 
   /**
    * Manual retry / re-run of the single batch API check across all sentences.
@@ -434,14 +440,16 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
         const nextHistory = [
           ...history,
           { role: 'user' as const, text: input.learnerRevisionOrReply },
-          { role: 'ai' as const, text: res.feedbackEn },
+          { role: 'ai' as const, text: res.feedbackEn, localizedText: res.feedback },
         ];
 
         return {
           ...s,
           currentText: res.updatedSentence || input.learnerRevisionOrReply,
           status: res.resolved ? 'accepted' : 'needs_clarification',
+          clarificationQuestion: res.resolved ? undefined : res.feedback,
           clarificationQuestionEn: res.resolved ? undefined : res.feedbackEn,
+          resolutionNote: res.resolved ? res.feedback : undefined,
           resolutionNoteEn: res.resolved ? res.feedbackEn : undefined,
           history: nextHistory,
         };
@@ -473,7 +481,13 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
       ...sentence,
       currentText: sentence.originalText,
       status: 'overridden',
+      clarificationQuestion: undefined,
       clarificationQuestionEn: undefined,
+      resolutionNote: {
+        'pt-PT': 'Frase original mantida por escolha do utilizador.',
+        en: 'Original wording kept by learner override.',
+        cs: 'Původní znění zachováno na přání uživatele.',
+      },
       resolutionNoteEn: 'Original wording kept by learner override.',
     });
     setReplyDrafts((prev) => {
@@ -589,36 +603,35 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
       <div className="page-header">
         <div>
           <h2 id="step3-heading" className="page-title">
-            Step 3: Selective Review &amp; Final 3 Selection
+            Review
           </h2>
-          <p className="page-description">
-            All {displayedSentences.length || 9} sentences are checked automatically in{' '}
-            <strong>1 single batch API request</strong>. Only meaning-blocking errors, PT-PT norm
-            violations, and missing Portuguese diacritics (<code>~</code>, <code>´</code>,{' '}
-            <code>^</code>, <code>ç</code>) are flagged with Socratic hints. Intentional advanced
-            grammar is always allowed.
-          </p>
         </div>
 
-        {!isCheckingBatch && displayedSentences.length > 0 && (
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={flaggedCount > 0 && pendingCount === 0 ? handleRecheckFlaggedBatch : handleCheckAllSentences}
-            title={
-              flaggedCount > 0 && pendingCount === 0
-                ? 'Re-check only the sentences marked Needs Revision in 1 batch call'
-                : 'Run a single batch check on all sentences'
-            }
-          >
-            <RefreshCw size={14} />
-            {pendingCount > 0
-              ? 'Retry Batch Review'
-              : flaggedCount > 0
-              ? `Re-check Needs Revision (${flaggedCount})`
-              : 'Check All Again (1 Call)'}
-          </button>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {!isCheckingBatch && displayedSentences.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={
+                flaggedCount > 0 && pendingCount === 0
+                  ? handleRecheckFlaggedBatch
+                  : handleCheckAllSentences
+              }
+              title={
+                flaggedCount > 0 && pendingCount === 0
+                  ? 'Re-check only the sentences marked Needs Revision in 1 batch call'
+                  : 'Run a single batch check on all sentences'
+              }
+            >
+              <RefreshCw size={14} />
+              {pendingCount > 0
+                ? 'Retry Batch Review'
+                : flaggedCount > 0
+                ? `Re-check Needs Revision (${flaggedCount})`
+                : 'Check All Again (1 Call)'}
+            </button>
+          )}
+        </div>
       </div>
 
       {error && (
@@ -641,31 +654,14 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
         </div>
       ) : (
         <>
-          {displayedSentences.length > 0 && pendingCount === 0 && (
-            <div className={`alert ${allResolved ? 'alert-success' : 'alert-warning'}`}>
-              {allResolved ? (
-                <>
-                  <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-                  <div>
-                    <strong>All {displayedSentences.length} sentences validated!</strong> Now
-                    choose <strong>1 favorite personal sentence per chunk (3 total)</strong> below
-                    for your Shadowing Guide and Audio Drill.
-                  </div>
-                </>
-              ) : (
-                <>
-                  <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-                  <div>
-                    <strong>
-                      {flaggedCount} sentence{flaggedCount === 1 ? '' : 's'} flagged
-                    </strong>{' '}
-                    — edit your revisions in the text boxes below (or click{' '}
-                    <strong>&ldquo;Keep my original sentence&rdquo;</strong>), then click{' '}
-                    <strong>&ldquo;Re-check Flagged Sentences&rdquo;</strong> at the bottom to
-                    verify all of them in <strong>1 single API call</strong>.
-                  </div>
-                </>
-              )}
+          {displayedSentences.length > 0 && pendingCount === 0 && allResolved && (
+            <div className="alert alert-success">
+              <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong>All {displayedSentences.length} sentences validated!</strong> Now choose{' '}
+                <strong>1 favorite personal sentence per chunk (3 total)</strong> below for your
+                Audio Drill &amp; Export.
+              </div>
             </div>
           )}
 
@@ -693,7 +689,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                   </div>
                   <span style={{ fontSize: 13, color: 'var(--ink-muted)' }}>
                     {selectedId
-                      ? '1 favorite selected for shadowing'
+                      ? '1 favorite selected for audio drill'
                       : allResolved
                       ? 'Select 1 favorite sentence'
                       : pendingCount > 0
@@ -712,8 +708,17 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                   const isSendingChat = Boolean(sendingChatBySentence[sentence.id]);
                   const isChatCooldown = Boolean(cooldownBySentence[sentence.id]);
                   const chatError = chatErrorBySentence[sentence.id];
-                  const isSpeaking = speakingSentenceId === sentence.id;
                   const history = Array.isArray(sentence.history) ? sentence.history : [];
+
+                  const latestAiMessage = [...history].reverse().find((m) => m.role === 'ai');
+                  const sentenceLang = sentenceLangs[sentence.id] ?? 'pt-PT';
+                  const explanationText = stripReferenceCitations(
+                    getLocalizedText(
+                      sentence.clarificationQuestion || latestAiMessage?.localizedText,
+                      sentence.clarificationQuestionEn || latestAiMessage?.text,
+                      sentenceLang
+                    )
+                  );
 
                   return (
                     <div
@@ -757,7 +762,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                               className="review-sentence-text"
                               style={{ cursor: isSelectable ? 'pointer' : 'default', flex: 1 }}
                             >
-                              {sentence.currentText}
+                              {isFlagged ? sentence.originalText : sentence.currentText}
                             </label>
 
                             <div
@@ -768,18 +773,6 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                                 flexShrink: 0,
                               }}
                             >
-                              <button
-                                type="button"
-                                className={`listen-icon-btn ${isSpeaking ? 'active' : ''}`}
-                                onClick={() =>
-                                  handleListenInstant(sentence.id, sentence.currentText)
-                                }
-                                title="Listen in PT-PT (Web Speech · 0 API calls)"
-                                aria-label="Listen to sentence"
-                              >
-                                {isSpeaking ? <Square size={11} /> : <Volume2 size={13} />}
-                              </button>
-
                               {isPending ? (
                                 <span className="badge badge-neutral">Not checked yet</span>
                               ) : isFlagged ? (
@@ -801,7 +794,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                             </div>
                           </div>
 
-                          {!isFlagged && !isPending && sentence.resolutionNoteEn && (
+                          {!isFlagged && !isPending && (sentence.resolutionNote || sentence.resolutionNoteEn) && (
                             <p
                               style={{
                                 margin: '6px 0 0',
@@ -809,39 +802,63 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                                 color: 'var(--ink-muted)',
                               }}
                             >
-                              {sentence.resolutionNoteEn}
+                              {stripReferenceCitations(
+                                getLocalizedText(
+                                  sentence.resolutionNote,
+                                  sentence.resolutionNoteEn,
+                                  sentenceLang
+                                )
+                              )}
                             </p>
                           )}
 
                           {isFlagged && (
                             <div className="clarification-box">
-                              <div className="clarification-history">
-                                {history.map((msg, mIdx) => (
-                                  <div key={mIdx} className={`clarification-msg ${msg.role}`}>
-                                    <strong>
-                                      {msg.role === 'ai' ? 'Tutor Hint: ' : 'Your Revision: '}
-                                    </strong>
-                                    {msg.text}
+                              {explanationText && (
+                                <div className="clarification-explanation">
+                                  <div className="explanation-block-header">
+                                    <div style={{ flex: 1 }}>
+                                      <strong>Explanation: </strong>
+                                      {explanationText}
+                                    </div>
+                                    <ExplanationLangToggle
+                                      value={sentenceLang}
+                                      onChange={(lang) =>
+                                        setSentenceLangs((prev) => ({
+                                          ...prev,
+                                          [sentence.id]: lang,
+                                        }))
+                                      }
+                                    />
                                   </div>
-                                ))}
-                              </div>
+                                </div>
+                              )}
 
                               <div className="clarification-controls">
-                                <textarea
-                                  rows={2}
-                                  className="textarea clarification-textarea"
-                                  placeholder="Type your revised PT-PT sentence or clarify your intended meaning..."
-                                  value={replyDrafts[sentence.id] ?? ''}
-                                  onChange={(e) => {
-                                    const el = e.target;
-                                    el.style.height = 'auto';
-                                    el.style.height = `${el.scrollHeight}px`;
-                                    setReplyDrafts((prev) => ({
-                                      ...prev,
-                                      [sentence.id]: el.value,
-                                    }));
-                                  }}
-                                />
+                                <ContextualDiacritics
+                                  variant="textarea"
+                                  getTarget={() => revisionTextareaRefs.current[sentence.id] || null}
+                                >
+                                  <textarea
+                                    ref={(el) => {
+                                      revisionTextareaRefs.current[sentence.id] = el;
+                                    }}
+                                    rows={2}
+                                    aria-label="Edit your sentence"
+                                    className="textarea clarification-textarea"
+                                    placeholder="Fix your PT-PT sentence directly here..."
+                                    value={replyDrafts[sentence.id] ?? sentence.currentText}
+                                    onChange={(e) => {
+                                      const el = e.target;
+                                      el.style.height = 'auto';
+                                      el.style.height = `${el.scrollHeight}px`;
+                                      setReplyDrafts((prev) => ({
+                                        ...prev,
+                                        [sentence.id]: el.value,
+                                      }));
+                                    }}
+                                  />
+                                </ContextualDiacritics>
                                 <div className="clarification-actions">
                                   <button
                                     type="button"
@@ -991,7 +1008,7 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
       <div className="step-footer">
         <button type="button" className="btn btn-secondary" onClick={onBack}>
           <ArrowLeft size={16} />
-          Back to Practice
+          Back to Writing Practice
         </button>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
@@ -1026,9 +1043,9 @@ export const Step3Review: React.FC<Step3ReviewProps> = ({
                 type="button"
                 className="btn btn-primary btn-lg"
                 disabled={!allFavoritesSelected || isCheckingBatch}
-                onClick={onGenerateShadowing}
+                onClick={onProceedToAudioDrill}
               >
-                Generate Shadowing Guide
+                Continue to Audio Drill
                 <ArrowRight size={17} />
               </button>
             </>

@@ -15,15 +15,14 @@ import {
   Plus,
   Send,
   Sparkles,
-  Square,
   Trash2,
-  Volume2,
 } from 'lucide-react';
 import {
   AppSettings,
   CefrLevel,
   ChunkChatMessage,
   CustomExtractionRule,
+  ExplanationLanguage,
   ExtractedChunk,
   GrammarSourceFile,
 } from '../types';
@@ -33,8 +32,10 @@ import {
   extractChunks,
   extractTextFromImage,
 } from '../services/gemini';
+import { getLocalizedText } from '../utils/localization';
 import { stripMarkdownFormatting } from '../utils/sentences';
-import { speakPtPtInstant, stopPtPtWebSpeech } from '../utils/webSpeech';
+import { ExplanationLangToggle } from './ExplanationLangToggle';
+import { ContextualDiacritics } from './DiacriticsBar';
 
 interface Step1ExtractionProps {
   settings: AppSettings;
@@ -45,19 +46,17 @@ interface Step1ExtractionProps {
   chunkChatsById: Record<string, ChunkChatMessage[]>;
   customRules: CustomExtractionRule[];
   grammarSources: GrammarSourceFile[];
-  onChangeCefr: (level: CefrLevel) => void;
   onChangeSourceText: (text: string) => void;
   onChunksExtracted: (chunks: ExtractedChunk[]) => void;
   onCustomChunkAdded: (chunk: ExtractedChunk) => void;
   onToggleChunk: (chunkId: string) => void;
   onUpdateChunkChat: (chunkId: string, messages: ChunkChatMessage[]) => void;
-  onReportMistake: (ruleText: string, chunkContext: string) => void;
+  onReportMistake: (ruleText: string, chunkContext: string) => void | Promise<void>;
   onOpenLearnedRules: () => void;
   onNext: () => void;
   onOpenSettings: () => void;
 }
 
-const CEFR_LEVELS: CefrLevel[] = ['A1', 'A2', 'B1', 'B2'];
 const MAX_SELECTED_CHUNKS = 3;
 
 export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
@@ -69,7 +68,6 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
   chunkChatsById,
   customRules,
   grammarSources,
-  onChangeCefr,
   onChangeSourceText,
   onChunksExtracted,
   onCustomChunkAdded,
@@ -93,6 +91,7 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
   const [reportDraft, setReportDraft] = useState('');
   const [reportedChunkIds, setReportedChunkIds] = useState<Record<string, boolean>>({});
   const [openChatByChunk, setOpenChatByChunk] = useState<Record<string, boolean>>({});
+  const [chunkLangs, setChunkLangs] = useState<Record<string, ExplanationLanguage>>({});
   const [chatDraftsByChunk, setChatDraftsByChunk] = useState<Record<string, string>>({});
   const [sendingChatByChunk, setSendingChatByChunk] = useState<Record<string, boolean>>({});
   const [cooldownByChunk, setCooldownByChunk] = useState<Record<string, boolean>>({});
@@ -100,37 +99,18 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
   const [showSourceRef, setShowSourceRef] = useState(true);
   const [customChunkInput, setCustomChunkInput] = useState('');
   const [isAddingCustomChunk, setIsAddingCustomChunk] = useState(false);
-  const [speakingChunkId, setSpeakingChunkId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const customChunkInputRef = useRef<HTMLInputElement | null>(null);
   const chatScrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const lastChatSentAtRef = useRef<Record<string, number>>({});
   const cooldownTimersRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     return () => {
-      stopPtPtWebSpeech();
       Object.values(cooldownTimersRef.current).forEach((timerId) => window.clearTimeout(timerId));
     };
   }, []);
-
-  const handleListenChunk = (chunk: ExtractedChunk) => {
-    if (speakingChunkId === chunk.id) {
-      stopPtPtWebSpeech();
-      setSpeakingChunkId(null);
-      return;
-    }
-    const textToSpeak = chunk.originalSentence || chunk.chunk;
-    setSpeakingChunkId(chunk.id);
-    speakPtPtInstant(textToSpeak, {
-      speedMode: 'natural',
-      onEnd: () => setSpeakingChunkId((prev) => (prev === chunk.id ? null : prev)),
-      onError: (msg) => {
-        setError(msg);
-        setSpeakingChunkId(null);
-      },
-    });
-  };
 
   const requiredSelections = Math.min(MAX_SELECTED_CHUNKS, extractedChunks.length || MAX_SELECTED_CHUNKS);
   const canProceed =
@@ -366,32 +346,11 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
       <div className="page-header">
         <div>
           <h2 id="step1-heading" className="page-title">
-            Step 1: Extraction &amp; Proficiency Setup
+            Extraction
           </h2>
           <p className="page-description">
-            Choose your target CEFR level for AI examples and prompts, then paste European
-            Portuguese (PT-PT) text or upload a photo of pages or handwritten notes.
+            Paste European Portuguese text or upload a photo of your notes.
           </p>
-        </div>
-
-        <div>
-          <span className="field-label" style={{ marginBottom: 6 }}>
-            Target CEFR Level
-          </span>
-          <div className="segmented" role="radiogroup" aria-label="Target CEFR level">
-            {CEFR_LEVELS.map((level) => (
-              <button
-                key={level}
-                type="button"
-                role="radio"
-                aria-checked={cefrLevel === level}
-                className={`segmented-btn ${cefrLevel === level ? 'active' : ''}`}
-                onClick={() => onChangeCefr(level)}
-              >
-                {level}
-              </button>
-            ))}
-          </div>
         </div>
       </div>
 
@@ -528,28 +487,22 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
             marginTop: 18,
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'space-between',
+            justifyContent: customRules.length > 0 ? 'space-between' : 'flex-end',
             gap: 12,
             flexWrap: 'wrap',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <span className="field-hint" style={{ margin: 0 }}>
-              Extracts 5–6 high-frequency PT-PT chunks (idioms, connectors &amp; non-literal
-              structures).
-            </span>
-            {customRules.length > 0 && (
-              <button
-                type="button"
-                className="rules-active-pill"
-                onClick={onOpenLearnedRules}
-                title="Click to manage your custom learned rules"
-              >
-                <BookOpen size={12} />
-                Applying {customRules.length} learned rule{customRules.length === 1 ? '' : 's'}
-              </button>
-            )}
-          </div>
+          {customRules.length > 0 && (
+            <button
+              type="button"
+              className="rules-active-pill"
+              onClick={onOpenLearnedRules}
+              title="Click to manage your custom learned rules"
+            >
+              <BookOpen size={12} />
+              Applying {customRules.length} learned rule{customRules.length === 1 ? '' : 's'}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-primary"
@@ -584,21 +537,23 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
           >
             <div>
               <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
-                Select 3 Chunks to Practice
+                Select three chunks to practice
               </h3>
               <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--ink-secondary)' }}>
-                Pick the 3 European Portuguese expressions you want to turn into active sentences.
-                Deselect one to pick a different card. Spot a grammar misclassification? Use{' '}
-                <strong>&ldquo;Report mistake&rdquo;</strong> to teach the app for future sessions.
+                Pick the three European Portuguese expressions you want to turn into active
+                sentences. Spot a grammar mistake? Use the <strong>Report</strong> button to flag
+                it.
               </p>
             </div>
-            <span
-              className={`sentence-counter ${
-                selectedChunkIds.length === requiredSelections ? 'ready' : ''
-              }`}
-            >
-              {selectedChunkIds.length} / {requiredSelections} selected
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span
+                className={`sentence-counter ${
+                  selectedChunkIds.length === requiredSelections ? 'ready' : ''
+                }`}
+              >
+                {selectedChunkIds.length} / {requiredSelections} selected
+              </span>
+            </div>
           </div>
 
           {sourceText.trim() && (
@@ -673,7 +628,21 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
                   {item.originalSentence && (
                     <p className="chunk-source">&ldquo;{item.originalSentence}&rdquo;</p>
                   )}
-                  <p className="chunk-explanation">{item.explanationEn}</p>
+                  <div className="explanation-block-header">
+                    <p className="chunk-explanation" style={{ margin: 0, flex: 1 }}>
+                      {getLocalizedText(
+                        item.explanation,
+                        item.explanationEn,
+                        chunkLangs[item.id] ?? 'pt-PT'
+                      )}
+                    </p>
+                    <ExplanationLangToggle
+                      value={chunkLangs[item.id] ?? 'pt-PT'}
+                      onChange={(lang) =>
+                        setChunkLangs((prev) => ({ ...prev, [item.id]: lang }))
+                      }
+                    />
+                  </div>
 
                   <div
                     className="chunk-card-footer"
@@ -682,27 +651,6 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
                   >
                     <div className="chunk-report-row">
                       <div className="chunk-footer-actions">
-                        <button
-                          type="button"
-                          className={`listen-link-btn ${
-                            speakingChunkId === item.id ? 'active' : ''
-                          }`}
-                          onClick={() => handleListenChunk(item)}
-                          title="Listen instantly in European Portuguese (Web Speech · 0 API calls)"
-                        >
-                          {speakingChunkId === item.id ? (
-                            <>
-                              <Square size={11} />
-                              Stop
-                            </>
-                          ) : (
-                            <>
-                              <Volume2 size={12} />
-                              Listen
-                            </>
-                          )}
-                        </button>
-
                         <button
                           type="button"
                           className={`ask-link-btn ${isChatOpen ? 'active' : ''}`}
@@ -735,7 +683,7 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
                             }}
                           >
                             <Flag size={12} />
-                            Report mistake
+                            Report
                           </button>
                         )}
                       </div>
@@ -888,66 +836,80 @@ export const Step1Extraction: React.FC<Step1ExtractionProps> = ({
                 </div>
               );
             })}
+
+            <form
+              className="chunk-card custom-chunk-card"
+              onSubmit={handleAddCustomChunk}
+            >
+              <div className="chunk-card-top">
+                <label htmlFor="custom-chunk-input" className="chunk-phrase" style={{ cursor: 'pointer' }}>
+                  Add your own chunk from the text
+                </label>
+              </div>
+
+              <div className="custom-chunk-card-body">
+                <ContextualDiacritics
+                  variant="input"
+                  getTarget={() => customChunkInputRef.current}
+                  disabled={isAddingCustomChunk}
+                >
+                  <input
+                    ref={customChunkInputRef}
+                    id="custom-chunk-input"
+                    type="text"
+                    className="input"
+                    style={{ padding: '9px 44px 9px 12px', fontSize: 14 }}
+                    placeholder='e.g., "dar jeito", "pôr a conversa em dia"...'
+                    value={customChunkInput}
+                    disabled={isAddingCustomChunk}
+                    onChange={(e) => setCustomChunkInput(e.target.value)}
+                  />
+                </ContextualDiacritics>
+              </div>
+
+              <div className="custom-chunk-card-footer">
+                <button
+                  type="submit"
+                  className="btn btn-secondary btn-sm"
+                  disabled={isAddingCustomChunk || !customChunkInput.trim()}
+                >
+                  {isAddingCustomChunk ? (
+                    <>
+                      <Loader2 size={14} className="spin" />
+                      Explaining...
+                    </>
+                  ) : (
+                    <>
+                      <Plus size={14} />
+                      Add &amp; Explain
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
 
-          <form className="custom-chunk-bar" onSubmit={handleAddCustomChunk}>
-            <label htmlFor="custom-chunk-input" className="field-label" style={{ marginBottom: 8 }}>
-              Add your own chunk from the text
-            </label>
-            <div className="custom-chunk-controls">
-              <input
-                id="custom-chunk-input"
-                type="text"
-                className="input"
-                style={{ padding: '9px 13px', fontSize: 14 }}
-                placeholder='Paste or type a PT-PT phrase from the source text (e.g., "dar jeito", "pôr a conversa em dia")...'
-                value={customChunkInput}
-                disabled={isAddingCustomChunk}
-                onChange={(e) => setCustomChunkInput(e.target.value)}
-              />
-              <button
-                type="submit"
-                className="btn btn-secondary"
-                disabled={isAddingCustomChunk || !customChunkInput.trim()}
-              >
-                {isAddingCustomChunk ? (
-                  <>
-                    <Loader2 size={15} className="spin" />
-                    Explaining...
-                  </>
-                ) : (
-                  <>
-                    <Plus size={15} />
-                    Add &amp; Explain
-                  </>
-                )}
-              </button>
-            </div>
-            <p className="field-hint" style={{ marginBottom: 0 }}>
-              AI will match the exact source sentence and explain its PT-PT meaning and grammar.
-              {selectedChunkIds.length < MAX_SELECTED_CHUNKS
-                ? ' New custom chunks are auto-selected while you have fewer than 3 selected.'
-                : ' Deselect 1 card above if you want to select your newly added chunk.'}
-            </p>
-          </form>
-
-          <div className="step-footer">
-            <span style={{ fontSize: 13.5, color: 'var(--ink-secondary)' }}>
-              {canProceed
-                ? '3 chunks selected — ready to generate personalized journaling prompts.'
-                : `Select ${requiredSelections - selectedChunkIds.length} more chunk${
-                    requiredSelections - selectedChunkIds.length === 1 ? '' : 's'
-                  } to continue.`}
-            </span>
-            <button
-              type="button"
-              className="btn btn-primary btn-lg"
-              disabled={!canProceed}
-              onClick={onNext}
+          <div className="step-footer step-footer-end">
+            <span
+              className={`tooltip-wrap ${!canProceed ? 'has-tooltip' : ''}`}
+              data-tooltip={
+                !canProceed
+                  ? `Select ${requiredSelections - selectedChunkIds.length} more chunk${
+                      requiredSelections - selectedChunkIds.length === 1 ? '' : 's'
+                    } to continue`
+                  : undefined
+              }
             >
-              Next: Practice
-              <ArrowRight size={17} />
-            </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-lg"
+                disabled={!canProceed}
+                onClick={onNext}
+              >
+                Next to practice
+                <ArrowRight size={17} />
+              </button>
+            </span>
           </div>
         </div>
       )}

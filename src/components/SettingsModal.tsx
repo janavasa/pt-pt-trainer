@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, KeyRound, X } from 'lucide-react';
-import { AppSettings } from '../types';
+import { AppSettings, ExplanationLanguage } from '../types';
+import { EXPLANATION_LANG_OPTIONS } from '../utils/localization';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -28,6 +29,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [textModel, setTextModel] = useState(settings.textModel);
   const [ttsModel, setTtsModel] = useState(settings.ttsModel);
   const [ttsVoice, setTtsVoice] = useState(settings.ttsVoice);
+  const [explanationLanguage, setExplanationLanguage] = useState<ExplanationLanguage>(
+    settings.explanationLanguage
+  );
   const [showKey, setShowKey] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -37,6 +41,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       textModel: textModel.trim() || 'gemini-3.5-flash-lite',
       ttsModel: ttsModel.trim() || 'gemini-2.5-flash-preview-tts',
       ttsVoice: ttsVoice || 'Kore',
+      explanationLanguage,
     });
     onClose();
   };
@@ -53,9 +58,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     >
       <div className="modal-card">
         <div className="modal-header">
-          <h2 id="settings-modal-title" className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <h2
+            id="settings-modal-title"
+            className="modal-title"
+            style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+          >
             <KeyRound size={19} color="var(--accent-primary)" />
-            Gemini API &amp; Audio Settings
+            API &amp; Learning Settings
           </h2>
           <button
             type="button"
@@ -100,6 +109,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div className="form-group">
+            <span className="field-label">Explanation Language</span>
+            <div className="segmented" role="radiogroup" aria-label="Explanation language">
+              {EXPLANATION_LANG_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={explanationLanguage === opt.id}
+                  className={`segmented-btn ${explanationLanguage === opt.id ? 'active' : ''}`}
+                  onClick={() => setExplanationLanguage(opt.id)}
+                >
+                  {opt.short}
+                </button>
+              ))}
+            </div>
+            <p className="field-hint">
+              Primary explanations default to learner-friendly European Portuguese (PT-PT), with
+              instant switching to English (EN) or Czech (CZ).
+            </p>
+          </div>
+
+          <div className="form-group">
             <label htmlFor="gemini-text-model" className="field-label">
               Text &amp; Vision Model
             </label>
@@ -110,7 +141,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               value={textModel}
               onChange={(e) => setTextModel(e.target.value)}
             />
-            <p className="field-hint">Recommended: <code>gemini-3.5-flash-lite</code></p>
+            <p className="field-hint">
+              Recommended: <code>gemini-3.5-flash-lite</code>
+            </p>
           </div>
 
           <div className="form-group">
@@ -124,7 +157,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               value={ttsModel}
               onChange={(e) => setTtsModel(e.target.value)}
             />
-            <p className="field-hint">Recommended: <code>gemini-2.5-flash-preview-tts</code></p>
+            <p className="field-hint">
+              Recommended: <code>gemini-2.5-flash-preview-tts</code>
+            </p>
           </div>
 
           <div className="form-group">
@@ -145,16 +180,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </select>
           </div>
 
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'flex-end',
-              gap: 10,
-              marginTop: 24,
-              paddingTop: 16,
-              borderTop: '1px solid var(--border)',
-            }}
-          >
+          <div className="modal-footer-bar" style={{ gap: 10 }}>
             <button type="button" className="btn btn-secondary" onClick={onClose}>
               Cancel
             </button>

@@ -1,8 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AppSettings,
-  AudioSpeedMode,
-  CefrLevel,
   ChunkChatMessage,
   CustomExtractionRule,
   ExtractedChunk,
@@ -10,7 +8,6 @@ import {
   PracticeCardData,
   ReviewedSentence,
   SessionState,
-  ShadowingItem,
   StepId,
 } from './types';
 import {
@@ -29,15 +26,23 @@ import {
   readBrowserGrammarFile,
   saveUploadedGrammarSource,
 } from './utils/grammarSources';
-import { fetchSharedLearnedRules } from './services/supabaseRules';
+import {
+  createSyncedLearnedRule,
+  deleteSyncedLearnedRule,
+  fetchSyncedLearnedRules,
+  updateSyncedLearnedRule,
+} from './services/supabaseRules';
 import { HeaderStepper } from './components/HeaderStepper';
+import { AppFooter } from './components/AppFooter';
 import { SettingsModal } from './components/SettingsModal';
 import { LearnedRulesModal } from './components/LearnedRulesModal';
+import { PtPtGroundedModal } from './components/PtPtGroundedModal';
 import { Step1Extraction } from './components/Step1Extraction';
 import { Step2Practice } from './components/Step2Practice';
 import { Step3Review } from './components/Step3Review';
-import { Step4Shadowing } from './components/Step4Shadowing';
-import { Step5AudioDrill } from './components/Step5AudioDrill';
+import { Step4AudioDrill } from './components/Step4AudioDrill';
+
+type SupabaseSyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
 
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -46,12 +51,18 @@ export const App: React.FC = () => {
     loadCustomExtractionRules()
   );
   const [sharedRules, setSharedRules] = useState<CustomExtractionRule[]>([]);
+  const [supabaseSyncStatus, setSupabaseSyncStatus] = useState<SupabaseSyncStatus>('idle');
+  const [supabaseSyncMessage, setSupabaseSyncMessage] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
   const [grammarSources, setGrammarSources] = useState<GrammarSourceFile[]>([]);
   const [isRefreshingSources, setIsRefreshingSources] = useState(false);
+
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isLearnedRulesOpen, setIsLearnedRulesOpen] = useState(false);
+  const [isGroundedOpen, setIsGroundedOpen] = useState(false);
 
-  const handleRefreshGrammarSources = async () => {
+  const handleRefreshGrammarSources = useCallback(async () => {
     setIsRefreshingSources(true);
     try {
       const loaded = await loadAllGrammarSources();
@@ -59,30 +70,49 @@ export const App: React.FC = () => {
     } finally {
       setIsRefreshingSources(false);
     }
-  };
-
-  useEffect(() => {
-    handleRefreshGrammarSources();
-    let cancelled = false;
-    fetchSharedLearnedRules(2500).then((remoteRules) => {
-      if (!cancelled && remoteRules.length > 0) {
-        setSharedRules(remoteRules);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
+  const handleSyncLearnedRules = useCallback(async () => {
+    setSupabaseSyncStatus('syncing');
+    setSupabaseSyncMessage(null);
+    const result = await fetchSyncedLearnedRules(4000);
+    if (result.connected) {
+      setSharedRules(result.rules);
+      setSupabaseSyncStatus('synced');
+      setLastSyncedAt(new Date().toISOString());
+      setSupabaseSyncMessage(null);
+    } else if (!result.configured) {
+      setSupabaseSyncStatus('offline');
+      setSupabaseSyncMessage(result.error || 'Supabase is not configured.');
+    } else {
+      setSupabaseSyncStatus('error');
+      setSupabaseSyncMessage(result.error || 'Could not reach Supabase database.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void handleRefreshGrammarSources();
+    void handleSyncLearnedRules();
+  }, [handleRefreshGrammarSources, handleSyncLearnedRules]);
+
   const effectiveRules = useMemo(() => {
-    const seen = new Set(customRules.map((r) => r.ruleText.trim().toLowerCase()));
-    const uniqueShared = sharedRules.filter((r) => {
+    const seen = new Set<string>();
+    const merged: CustomExtractionRule[] = [];
+
+    // Prefer Supabase-synced rules first so database state is authoritative
+    for (const r of sharedRules) {
       const key = r.ruleText.trim().toLowerCase();
-      if (!key || seen.has(key)) return false;
+      if (!key || seen.has(key)) continue;
       seen.add(key);
-      return true;
-    });
-    return [...customRules, ...uniqueShared];
+      merged.push(r);
+    }
+    for (const r of customRules) {
+      const key = r.ruleText.trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(r);
+    }
+    return merged;
   }, [customRules, sharedRules]);
 
   const handleUploadGrammarFiles = async (fileList: FileList) => {
@@ -107,28 +137,90 @@ export const App: React.FC = () => {
     saveCustomExtractionRules(customRules);
   }, [customRules]);
 
-  const handleAddCustomRule = (ruleText: string, chunkContext?: string) => {
+  const handleAddRule = async (
+    ruleText: string,
+    chunkContext?: string,
+    examples?: { badExample?: string; goodExample?: string }
+  ) => {
     const trimmed = ruleText.trim();
     if (!trimmed) return;
-    const newRule: CustomExtractionRule = {
+
+    const remoteRes = await createSyncedLearnedRule({
+      ruleText: trimmed,
+      chunkContext,
+      badExample: examples?.badExample,
+      goodExample: examples?.goodExample,
+    });
+
+    if (remoteRes.ok && remoteRes.rule) {
+      setSharedRules((prev) => [remoteRes.rule!, ...prev.filter((r) => r.id !== remoteRes.rule!.id)]);
+      setSupabaseSyncStatus('synced');
+      setLastSyncedAt(new Date().toISOString());
+      setSupabaseSyncMessage('Saved and synced to Supabase.');
+      return;
+    }
+
+    // Fallback: store locally if Supabase write failed or is offline
+    const localRule: CustomExtractionRule = {
       id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       ruleText: trimmed,
       chunkContext: chunkContext?.trim() || undefined,
       createdAt: new Date().toISOString(),
+      isShared: false,
     };
-    setCustomRules((prev) => [newRule, ...prev]);
+    setCustomRules((prev) => [localRule, ...prev]);
+    if (remoteRes.error) {
+      setSupabaseSyncMessage(`Saved locally (Supabase sync failed: ${remoteRes.error})`);
+    }
   };
 
-  const handleUpdateCustomRule = (id: string, ruleText: string) => {
-    const trimmed = ruleText.trim();
+  const handleUpdateRule = async (rule: CustomExtractionRule, nextText: string) => {
+    const trimmed = nextText.trim();
     if (!trimmed) return;
+
+    if (rule.isShared && rule.dbId !== undefined) {
+      const res = await updateSyncedLearnedRule(rule.dbId, trimmed);
+      if (res.ok && res.rule) {
+        setSharedRules((prev) => prev.map((r) => (r.id === rule.id ? res.rule! : r)));
+        setSupabaseSyncStatus('synced');
+        setLastSyncedAt(new Date().toISOString());
+        setSupabaseSyncMessage('Updated rule in Supabase.');
+      } else {
+        setSupabaseSyncStatus('error');
+        setSupabaseSyncMessage(res.error || 'Could not update rule in Supabase.');
+      }
+      return;
+    }
+
     setCustomRules((prev) =>
-      prev.map((rule) => (rule.id === id ? { ...rule, ruleText: trimmed } : rule))
+      prev.map((r) => (r.id === rule.id ? { ...r, ruleText: trimmed } : r))
     );
   };
 
-  const handleDeleteCustomRule = (id: string) => {
-    setCustomRules((prev) => prev.filter((rule) => rule.id !== id));
+  const handleDeleteRule = async (rule: CustomExtractionRule) => {
+    if (rule.isShared && rule.dbId !== undefined) {
+      const res = await deleteSyncedLearnedRule(rule.dbId);
+      if (res.ok) {
+        setSharedRules((prev) => prev.filter((r) => r.id !== rule.id));
+        // Also remove any matching local duplicate
+        const key = rule.ruleText.trim().toLowerCase();
+        setCustomRules((prev) => prev.filter((r) => r.ruleText.trim().toLowerCase() !== key));
+        setSupabaseSyncStatus('synced');
+        setLastSyncedAt(new Date().toISOString());
+        setSupabaseSyncMessage('Deleted rule from Supabase.');
+      } else {
+        setSupabaseSyncStatus('error');
+        setSupabaseSyncMessage(res.error || 'Could not delete rule from Supabase.');
+      }
+      return;
+    }
+
+    setCustomRules((prev) => prev.filter((r) => r.id !== rule.id));
+  };
+
+  const handleOpenLearnedRules = () => {
+    setIsLearnedRulesOpen(true);
+    void handleSyncLearnedRules();
   };
 
   const handleSaveSettings = (next: AppSettings) => {
@@ -165,15 +257,6 @@ export const App: React.FC = () => {
       .filter((c): c is ExtractedChunk => Boolean(c));
   }, [session.extractedChunks, session.selectedChunkIds]);
 
-  const handleChangeCefr = (level: CefrLevel) => {
-    setSession((prev) => ({
-      ...prev,
-      cefrLevel: level,
-      // Re-calibrate practice prompts/examples when CEFR level changes
-      practiceByChunk: {},
-    }));
-  };
-
   const handleChunksExtracted = (chunks: ExtractedChunk[]) => {
     setSession((prev) => ({
       ...prev,
@@ -186,8 +269,6 @@ export const App: React.FC = () => {
       reviewedSentences: [],
       reviewChatsBySentenceId: {},
       selectedSentenceByChunk: {},
-      shadowingItems: [],
-      shadowingSnapshot: {},
       maxReachedStep: 1,
     }));
   };
@@ -277,47 +358,6 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleSampleAnswerGenerated = (chunkId: string, sampleAnswerPt: string) => {
-    setSession((prev) => {
-      const existing = prev.practiceByChunk[chunkId];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        practiceByChunk: {
-          ...prev.practiceByChunk,
-          [chunkId]: {
-            ...existing,
-            sampleAnswerPt,
-          },
-        },
-      };
-    });
-  };
-
-  const handleUpdateVariation = (
-    chunkId: string,
-    variationIndex: number,
-    correctedSentence: string
-  ) => {
-    setSession((prev) => {
-      const existing = prev.practiceByChunk[chunkId];
-      if (!existing) return prev;
-      const nextVariations = existing.variationsPt.map((v, idx) =>
-        idx === variationIndex ? correctedSentence : v
-      );
-      return {
-        ...prev,
-        practiceByChunk: {
-          ...prev.practiceByChunk,
-          [chunkId]: {
-            ...existing,
-            variationsPt: nextVariations,
-          },
-        },
-      };
-    });
-  };
-
   const handleChangeDraft = (chunkId: string, text: string) => {
     setSession((prev) => ({
       ...prev,
@@ -333,7 +373,6 @@ export const App: React.FC = () => {
     snapshot: Record<string, string>
   ) => {
     setSession((prev) => {
-      // Preserve previously selected favorites and Q&A chats for sentences that still exist
       const validFavorites: Record<string, string> = {};
       for (const [cId, sId] of Object.entries(prev.selectedSentenceByChunk || {})) {
         if (sentences.some((s) => s.chunkId === cId && s.id === sId)) {
@@ -356,10 +395,7 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleUpdateReviewChat = (
-    sentenceId: string,
-    messages: ChunkChatMessage[]
-  ) => {
+  const handleUpdateReviewChat = (sentenceId: string, messages: ChunkChatMessage[]) => {
     setSession((prev) => ({
       ...prev,
       reviewChatsBySentenceId: {
@@ -388,38 +424,13 @@ export const App: React.FC = () => {
     }));
   };
 
-  const handleShadowingGenerated = (
-    items: ShadowingItem[],
-    snapshot: Record<string, string>
-  ) => {
-    setSession((prev) => ({
-      ...prev,
-      shadowingItems: items,
-      shadowingSnapshot: snapshot,
-    }));
-  };
-
-  const handleChangeSpeedMode = (mode: AudioSpeedMode) => {
-    setSession((prev) => ({
-      ...prev,
-      speedMode: mode,
-    }));
-  };
-
   return (
     <div className="app-shell">
       <HeaderStepper
         currentStep={session.currentStep}
         maxReachedStep={session.maxReachedStep}
         hasApiKey={Boolean(settings.apiKey.trim())}
-        learnedRulesCount={effectiveRules.length}
-        grammarSources={grammarSources}
-        isRefreshingSources={isRefreshingSources}
         onSelectStep={goToStep}
-        onOpenLearnedRules={() => setIsLearnedRulesOpen(true)}
-        onRefreshGrammarSources={handleRefreshGrammarSources}
-        onUploadGrammarFiles={handleUploadGrammarFiles}
-        onDeleteUploadedGrammar={handleDeleteUploadedGrammar}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onResetSession={handleResetSession}
       />
@@ -435,7 +446,6 @@ export const App: React.FC = () => {
             chunkChatsById={session.chunkChatsById}
             customRules={effectiveRules}
             grammarSources={grammarSources}
-            onChangeCefr={handleChangeCefr}
             onChangeSourceText={(text) =>
               setSession((prev) => ({ ...prev, sourceText: text }))
             }
@@ -443,8 +453,8 @@ export const App: React.FC = () => {
             onCustomChunkAdded={handleCustomChunkAdded}
             onToggleChunk={handleToggleChunk}
             onUpdateChunkChat={handleUpdateChunkChat}
-            onReportMistake={handleAddCustomRule}
-            onOpenLearnedRules={() => setIsLearnedRulesOpen(true)}
+            onReportMistake={handleAddRule}
+            onOpenLearnedRules={handleOpenLearnedRules}
             onNext={() => goToStep(2)}
             onOpenSettings={() => setIsSettingsOpen(true)}
           />
@@ -460,9 +470,6 @@ export const App: React.FC = () => {
             learnedRules={effectiveRules}
             onPracticeGenerated={handlePracticeGenerated}
             onUpdatePrompt={handleUpdatePrompt}
-            onUpdateVariation={handleUpdateVariation}
-            onReportMistake={handleAddCustomRule}
-            onSampleAnswerGenerated={handleSampleAnswerGenerated}
             onChangeDraft={handleChangeDraft}
             onBack={() => goToStep(1)}
             onSubmitForReview={() => goToStep(3)}
@@ -487,38 +494,28 @@ export const App: React.FC = () => {
             onUpdateReviewChat={handleUpdateReviewChat}
             onSelectFavoriteSentence={handleSelectFavoriteSentence}
             onBack={() => goToStep(2)}
-            onGenerateShadowing={() => goToStep(4)}
+            onProceedToAudioDrill={() => goToStep(4)}
             onOpenSettings={() => setIsSettingsOpen(true)}
           />
         )}
 
         {session.currentStep === 4 && (
-          <Step4Shadowing
-            settings={settings}
-            selectedChunks={selectedChunks}
-            reviewedSentences={session.reviewedSentences}
-            selectedSentenceByChunk={session.selectedSentenceByChunk}
-            shadowingItems={session.shadowingItems}
-            shadowingSnapshot={session.shadowingSnapshot}
-            onShadowingGenerated={handleShadowingGenerated}
-            onBack={() => goToStep(3)}
-            onNext={() => goToStep(5)}
-            onOpenSettings={() => setIsSettingsOpen(true)}
-          />
-        )}
-
-        {session.currentStep === 5 && (
-          <Step5AudioDrill
+          <Step4AudioDrill
             settings={settings}
             session={session}
-            shadowingItems={session.shadowingItems}
-            speedMode={session.speedMode}
-            onChangeSpeedMode={handleChangeSpeedMode}
-            onBack={() => goToStep(4)}
+            onBack={() => goToStep(3)}
             onOpenSettings={() => setIsSettingsOpen(true)}
           />
         )}
       </main>
+
+      <AppFooter
+        grammarSourcesCount={grammarSources.length}
+        learnedRulesCount={effectiveRules.length}
+        supabaseSyncStatus={supabaseSyncStatus}
+        onOpenGrounded={() => setIsGroundedOpen(true)}
+        onOpenLearnedRules={handleOpenLearnedRules}
+      />
 
       {isSettingsOpen && (
         <SettingsModal
@@ -528,12 +525,27 @@ export const App: React.FC = () => {
         />
       )}
 
+      {isGroundedOpen && (
+        <PtPtGroundedModal
+          grammarSources={grammarSources}
+          isRefreshing={isRefreshingSources}
+          onRefreshFolder={handleRefreshGrammarSources}
+          onUploadFiles={handleUploadGrammarFiles}
+          onDeleteUploaded={handleDeleteUploadedGrammar}
+          onClose={() => setIsGroundedOpen(false)}
+        />
+      )}
+
       {isLearnedRulesOpen && (
         <LearnedRulesModal
           rules={effectiveRules}
-          onAddRule={handleAddCustomRule}
-          onUpdateRule={handleUpdateCustomRule}
-          onDeleteRule={handleDeleteCustomRule}
+          syncStatus={supabaseSyncStatus}
+          syncMessage={supabaseSyncMessage}
+          lastSyncedAt={lastSyncedAt}
+          onSyncNow={handleSyncLearnedRules}
+          onAddRule={handleAddRule}
+          onUpdateRule={handleUpdateRule}
+          onDeleteRule={handleDeleteRule}
           onClose={() => setIsLearnedRulesOpen(false)}
         />
       )}
